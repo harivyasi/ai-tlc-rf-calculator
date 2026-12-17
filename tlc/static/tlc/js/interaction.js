@@ -68,30 +68,23 @@ export function handlePointerDown(e) {
     // the next click (the post-drag guard).
     if (state.placingLine) return;
 
-    const x = p.x;
-    const y = p.y;
-
-    for (const spot of state.spots) {
-        const dx = x - spot.x / window.scaleFactor;
-        const dy = y - spot.y / window.scaleFactor;
-        if (Math.sqrt(dx * dx + dy * dy) < 12) {
-            state.draggingSpot = spot;
-            state.isDragging = true;
-            state.dragOffsetX = dx;
-            state.dragOffsetY = dy;
-            state.canvas.style.cursor = "grabbing";
-            captureCanvas(e);
-            return;
-        }
+    const hit = dragTargetAt(e, p);
+    if (hit && hit.kind === "spot") {
+        state.draggingSpot = hit.spot;
+        state.isDragging = true;
+        state.dragOffsetX = hit.dx;
+        state.dragOffsetY = hit.dy;
+        setCursor("grabbing");
+        captureCanvas(e);
+        return;
     }
     // A label is dragged on its own: the line stays, and no spot is placed.
-    const hit = labelAt(e);
-    if (hit) {
+    if (hit && hit.kind === "label") {
         const line = hit.box.line;
         state.selectedLabel = line.id;
         state.draggingLabel = { line, start: labelOffset(line), px: e.clientX, py: e.clientY, box: hit.box };
         state.isDragging = true;
-        state.canvas.style.cursor = "move";
+        setCursor("grabbing");
         captureCanvas(e);
         redrawCanvas();
         return;
@@ -100,25 +93,44 @@ export function handlePointerDown(e) {
         state.selectedLabel = null;
         redrawCanvas();
     }
+    if (hit && hit.kind === "line") {
+        state.draggingLine = hit.line;
+        state.isDragging = true;
+        if (hit.horizontal) state.lineDragOffsetY = hit.offset;
+        else state.lineDragOffsetX = hit.offset;
+        setCursor("grabbing");
+        captureCanvas(e);
+    }
+}
+
+// What a press at this point would start dragging: a spot, a label or a line,
+// in that order (or null). The press and the hover cursor both ask this, so they
+// can never disagree.
+function dragTargetAt(e, p) {
+    for (const spot of state.spots) {
+        const dx = p.x - spot.x / window.scaleFactor;
+        const dy = p.y - spot.y / window.scaleFactor;
+        if (Math.sqrt(dx * dx + dy * dy) < 12) return { kind: "spot", spot, dx, dy };
+    }
+    const label = labelAt(e);
+    if (label) return { kind: "label", box: label.box };
     for (const line of state.lines) {
         if (isHorizontalLine(line)) {
-            if (Math.abs(y - line.y / window.scaleFactor) < 6) {
-                state.draggingLine = line;
-                state.isDragging = true;
-                state.lineDragOffsetY = y - line.y / window.scaleFactor;
-                state.canvas.style.cursor = "ns-resize";
-                captureCanvas(e);
-                return;
-            }
-        } else if (Math.abs(x - line.x / window.scaleFactor) < 6) {
-            state.draggingLine = line;
-            state.isDragging = true;
-            state.lineDragOffsetX = x - line.x / window.scaleFactor;
-            state.canvas.style.cursor = "ew-resize";
-            captureCanvas(e);
-            return;
+            const offset = p.y - line.y / window.scaleFactor;
+            if (Math.abs(offset) < 6) return { kind: "line", line, horizontal: true, offset };
+        } else {
+            const offset = p.x - line.x / window.scaleFactor;
+            if (Math.abs(offset) < 6) return { kind: "line", line, horizontal: false, offset };
         }
     }
+    return null;
+}
+
+// The canvas cursor: "grab"/"grabbing" over or while dragging something, else
+// the mode's own (crosshair while a line tool is armed). Written only on change.
+function setCursor(kind) {
+    const cursor = kind || (state.placingLine ? "crosshair" : "default");
+    if (state.canvas.style.cursor !== cursor) state.canvas.style.cursor = cursor;
 }
 
 export function handlePointerMove(e) {
@@ -129,13 +141,8 @@ export function handlePointerMove(e) {
     if (!state.isDragging) {
         // Hover feedback only makes sense for a mouse (touch/pen have no hover).
         if (e.pointerType !== "mouse") return;
-        let over = !!labelAt(e);
-        for (const spot of state.spots) {
-            const dx = p.x - spot.x / window.scaleFactor;
-            const dy = p.y - spot.y / window.scaleFactor;
-            if (Math.sqrt(dx * dx + dy * dy) < 12) { over = true; break; }
-        }
-        state.canvas.style.cursor = over ? "pointer" : "default";
+        // While a line tool is armed a press places a line, so nothing is draggable.
+        setCursor(!state.placingLine && dragTargetAt(e, p) ? "grab" : "");
         return;
     }
     // Marks stay on the image: the pointer may leave it during a drag.
@@ -192,7 +199,7 @@ export function handlePointerUp(e) {
         state.draggingSpot = null;
         state.draggingLine = null;
         state.draggingLabel = null;
-        state.canvas.style.cursor = "default";
+        setCursor("");
         justDraggedGuard();
         if (moved) commitChange(); // a moved spot/line is an undoable edit
     }
@@ -228,7 +235,7 @@ export function handlePointerCancel(e) {
         state.draggingSpot = null;
         state.draggingLine = null;
         state.draggingLabel = null;
-        state.canvas.style.cursor = "default";
+        setCursor("");
     }
     redrawCanvas();
 }

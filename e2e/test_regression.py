@@ -2703,3 +2703,36 @@ def test_old_annotation_file_with_text_and_type_opens_with_one_label(
     assert (_cell(page, "lane"), _cell(page, "compound")) == ("product 1", "SM")
     assert page.evaluate(_LABEL_BOX, "product 1") is not None
     assert canvas.is_visible()
+
+
+def _cursor(page, selector: str = "#image-canvas") -> str:
+    return page.evaluate("s => getComputedStyle(document.querySelector(s)).cursor", selector)
+
+
+def test_hand_cursor_over_draggable_things_only(page, servers, test_image_path):
+    """Lines and labels show `grab` on hover and `grabbing` in a drag; else the mode cursor."""
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    _add_marker(page, canvas, "V-Line", 100, 150, "Lane A")
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 300, box["y"] + 200)
+    assert _cursor(page) == "default"
+
+    lx, ly = _label_centre(page, "Lane A")
+    page.mouse.move(lx, ly)
+    assert _cursor(page) == "grab"
+    page.mouse.move(box["x"] + 300, box["y"] + 200)
+    assert _cursor(page) == "default"
+
+    page.mouse.move(box["x"] + 100, box["y"] + 200)  # on the vertical line
+    assert _cursor(page) == "grab"
+    page.mouse.down()
+    page.mouse.move(box["x"] + 120, box["y"] + 200, steps=4)
+    assert _cursor(page) == "grabbing"
+    page.mouse.up()
+    assert _cursor(page) == "default"
+
+    # While a line tool is armed a press places a line, so nothing shows as draggable.
+    page.click("button:has-text('V-Line')")
+    page.mouse.move(box["x"] + 119, box["y"] + 200)
+    page.mouse.move(box["x"] + 120, box["y"] + 200)
+    assert _cursor(page) == "crosshair"

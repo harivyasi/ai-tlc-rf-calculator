@@ -133,6 +133,8 @@ gives identical detection results.
   settings and optimisation, are exported as versioned JSON next to the CSV (download or ELN).
   **Open annotations** loads one back onto the same image, checked by
   SHA-256, to check or continue a result.
+- Hand cursor (`grab`, `grabbing` while dragging) over lines, labels, spots and the
+  optimisation corners.
 - **Drafts**: annotations are kept in the browser as you work; loading the
   same image again offers to restore them. Reset deletes the draft.
 - Tests and checks: Django unit tests (Rf rules, detection, results, image

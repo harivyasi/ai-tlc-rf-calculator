@@ -382,8 +382,8 @@ function pointerPhoto(event) {
     return { cx, cy, k: canvas.width / rect.width };
 }
 
-function onPointerDown(event) {
-    if (busy || (event.pointerType === "mouse" && event.button !== 0)) return;
+// The corner a press would grab (index) or -1; the hover cursor asks the same.
+function cornerAt(event) {
     const { cx, cy, k } = pointerPhoto(event);
     // A finger needs a larger target than a mouse pointer.
     const reach = (event.pointerType === "mouse" ? 16 : 28) * k;
@@ -396,15 +396,30 @@ function onPointerDown(event) {
             bestDist = d;
         }
     });
+    return best;
+}
+
+function setCursor(cursor) {
+    const style = el("opt-canvas").style;
+    if (style.cursor !== cursor) style.cursor = cursor;
+}
+
+function onPointerDown(event) {
+    if (busy || (event.pointerType === "mouse" && event.button !== 0)) return;
+    const best = cornerAt(event);
     if (best < 0) return;
     dragging = best;
+    setCursor("grabbing");
     el("opt-canvas").setPointerCapture(event.pointerId);
     event.preventDefault();
     redraw();
 }
 
 function onPointerMove(event) {
-    if (dragging < 0) return;
+    if (dragging < 0) {
+        if (event.pointerType === "mouse") setCursor(!busy && cornerAt(event) >= 0 ? "grab" : "");
+        return;
+    }
     const { cx, cy } = pointerPhoto(event);
     const [w, h] = photoSize();
     corners[dragging] = [Math.max(0, Math.min(w, cx / scale)), Math.max(0, Math.min(h, cy / scale))];
@@ -414,6 +429,7 @@ function onPointerMove(event) {
 function onPointerEnd() {
     if (dragging < 0) return;
     dragging = -1;
+    setCursor("");
     redraw();
 }
 

@@ -205,3 +205,21 @@ def test_phone_width_corner_drag_with_touch_pointer(browser, servers, plate_phot
         assert _working_size(page) == [360, 270]
     finally:
         context.close()
+
+
+def test_corner_shows_hand_cursor_and_grabbing_while_dragged(page, servers, plate_photo):
+    _load(page, servers["new"], plate_photo)
+
+    def cursor() -> str:
+        return page.evaluate("() => getComputedStyle(document.getElementById('opt-canvas')).cursor")
+
+    page.mouse.move(*_canvas_point(page, 200, 150))
+    assert cursor() == "crosshair"  # the screen's own cursor away from the handles
+    page.mouse.move(*_canvas_point(page, 20, 15))
+    assert cursor() == "grab"
+    page.mouse.down()
+    page.mouse.move(*_canvas_point(page, 40, 30), steps=3)
+    assert cursor() == "grabbing"
+    page.mouse.up()
+    page.mouse.move(*_canvas_point(page, 200, 150))
+    assert cursor() == "crosshair"
