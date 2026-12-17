@@ -1,0 +1,55 @@
+<!-- Image Optimisation: shown after an image is loaded, instead of the analysis. -->
+<div id="opt-back-warning" class="opt-warning" role="alertdialog" aria-labelledby="opt-back-text" hidden>
+    <span id="opt-back-text">Going back to image optimisation clears all lines, spots and results of this plate.
+        The image is made again from the original photo when you proceed.</span>
+    <span class="opt-warning-actions">
+        <button type="button" id="opt-back-confirm" class="lab-btn btn-lab-danger">Clear and go back</button>
+        <button type="button" id="opt-back-cancel" class="lab-btn btn-lab-outline">Keep annotating</button>
+    </span>
+</div>
+
+<section id="optimise-screen" class="opt-screen" aria-labelledby="opt-title" hidden>
+    <h2 id="opt-title" class="opt-title">Image Optimisation</h2>
+    <p class="opt-intro muted text-sm">
+        Drag the four corners onto the corners of the plate. The top edge (thick line, corner 1 to 2)
+        becomes the top of the image. Turn the order with the buttons if the plate is sideways or upside down.
+    </p>
+    <div class="opt-grid">
+        <div class="panel opt-panel">
+            <h5 class="panel-title">Photo</h5>
+            <div class="opt-canvas-wrap">
+                <canvas id="opt-canvas" class="opt-canvas" aria-label="Photo with four draggable plate corners"></canvas>
+            </div>
+        </div>
+        <div class="panel opt-panel">
+            <h5 class="panel-title">Result</h5>
+            <div class="opt-canvas-wrap">
+                <canvas id="opt-preview" class="opt-preview" aria-label="Preview of the optimised image"></canvas>
+            </div>
+            <p id="opt-size" class="opt-size muted text-sm" role="status"></p>
+        </div>
+    </div>
+    <div class="opt-controls">
+        <span class="opt-control-group">
+            <button type="button" id="opt-turn-ccw" class="lab-btn btn-lab-outline" title="Turn the plate a quarter turn anticlockwise (changes which corner is the top left).">
+                <svg class="icon"><use href="#i-rotate-ccw"/></svg> Turn left
+            </button>
+            <button type="button" id="opt-turn-cw" class="lab-btn btn-lab-outline" title="Turn the plate a quarter turn clockwise (changes which corner is the top left).">
+                <svg class="icon"><use href="#i-rotate-cw"/></svg> Turn right
+            </button>
+        </span>
+        <label class="check-row" title="Map the four corners to a rectangle. Corrects a photo taken at an angle, not only a tilted plate. Off: only rotate and crop.">
+            <input type="checkbox" id="opt-perspective" checked> Straighten perspective
+        </label>
+        <label class="num-row" for="opt-margin" title="Keep a border of the photo around the plate, as a share of the plate size (reduced where the photo ends).">
+            Margin
+            <input type="range" id="opt-margin" min="0" max="15" step="1" value="0">
+            <output id="opt-margin-value" for="opt-margin">0 %</output>
+        </label>
+    </div>
+    <p id="opt-message" class="opt-message" role="alert"></p>
+    <div class="opt-actions">
+        <button type="button" id="optimise-skip" class="lab-btn btn-lab-outline" title="Use the whole photo as it is (the same as version 1).">Skip image optimisation</button>
+        <button type="button" id="optimise-proceed" class="lab-btn btn-lab-success" title="Make the optimised image and start the analysis (Enter).">Proceed with TLC Analysis</button>
+    </div>
+</section>

@@ -25,8 +25,6 @@ export const state = {
     spots: [],
     spotSeq: 0,
     lineSeq: 0,
-    rotation: 0, // clockwise preset the image is displayed at (0/90/180/270)
-    fineRotation: 0, // clockwise fine-tune on top (deskew), degrees, within ±45
     imageName: "", // the loaded image's file name ("" for ELN images)
     imageSha256: null, // its SHA-256 once hashed: ties drafts and annotation files to it
     imageToken: 0, // bumped per image load, so a late hash is not applied to the next image
@@ -53,25 +51,30 @@ export const state = {
     lineDragOffsetY: 0,
     justDragged: false,
 
-    // Optional plate region-of-interest; confines Detect Lines and Detect Spots.
-    plateRegion: null, // {x, y, width, height} in original-image coordinates
-    selectingRegion: false, // the "Plate Area" tool is armed
-    draggingRegion: false, // a region drag is in progress
-    regionStart: null, // {x, y} in display coordinates
-    regionCurrent: null, // {x, y} in display coordinates
     highlightedSpot: null, // {x, y} of a result row highlighted on the canvas
-    cropView: null, // when cropped-to-plate: {rcx, rcy, k} in canvas display px
 
     // What the plate was run in: free text, part of the annotations (saved in
     // drafts and annotation files, recorded in the CSV).
     mobilePhase: "",
     stationaryPhase: "",
+    visualisation: "", // "UV light, 254 nm; potassium permanganate"
 
-    hasResults: false, // a calculation has produced a table + annotated image
-    resultsStale: false, // annotations changed since: export blocked until recalculated
-    rendering: false, // the annotated image is being redrawn (text size, full labels)
-    csvUrl: null, // the server-written CSV of the current results
-    annotatedUrl: null, // the server-written annotated image of the current results
+    // How spots are drawn, on screen and on the exported image (one set of
+    // rules): a ring (`circles`) with a dot at the centre, and its number
+    // (`numbers`). `radius` is in working-image px; null until an image is
+    // loaded (resetMarkers in canvas.js gives it the default for that image).
+    markers: { radius: null, circles: true, numbers: true },
+
+    // The optimisation (step before the analysis) that made the working image:
+    // set by the optimisation screen, kept in drafts and annotation files.
+    optimisation: null,
+
+    // The latest rows from the server (numbers, Rf, labels), shown in the table
+    // and used to number the spots on the image. Rf is recalculated after every
+    // change (results.js).
+    rows: [],
+    rowOfSpot: new Map(), // spot id -> its row, as of the calculation that made `rows`
+    hasResults: false, // the rows are current (nothing changed since they were made)
     rfSummary: "", // the CSV's Details sentence, for "Copy Rf summary"
-    resultsTime: null, // when the current results were made: stamps the export names
+    resultsTime: null, // when the last export was rendered: stamps the export names
 };

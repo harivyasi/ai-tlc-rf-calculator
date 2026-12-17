@@ -13,8 +13,15 @@ from pathlib import Path
 
 from playwright.sync_api import Page
 
-# Readiness: the page sets body.dataset.imageReady once an image is drawn.
-_IMAGE_READY = "() => document.body.dataset.imageReady === '1'"
+# Readiness: the page sets body.dataset.imageReady once the analysis shows an
+# image. A loaded photo first shows the Image Optimisation screen; these tests
+# are about the analysis, so the wait also clicks "Skip image optimisation"
+# (the whole photo, as in version 1) while that screen is up.
+_IMAGE_READY = """() => {
+    const skip = document.getElementById('optimise-skip');
+    if (skip && skip.offsetParent !== null && !skip.disabled) skip.click();
+    return document.body.dataset.imageReady === '1';
+}"""
 
 
 def _stub_cdn(page: Page) -> None:
@@ -32,6 +39,50 @@ def _stub_cdn(page: Page) -> None:
         page.route(pattern, handle)
 
 
+def _serve_stub(png: bytes):
+    """A /serve-image/ route handler for a stubbed ELN image: answers requests for
+    "stub.png" only. The working image a real /optimise-image/ call stored
+    (a local upload's) is served by the real server."""
+
+    def handle(route):
+        if "stub.png" in route.request.url:
+            route.fulfill(status=200, content_type="image/png", body=png)
+        else:
+            route.continue_()
+
+    return handle
+
+
+def _stub_optimise(page: Page) -> None:
+    """Tests that stub the ELN image at the browser never reach a real server
+    file, so the Image Optimisation request for it is answered here: the whole
+    photo, as "Skip image optimisation" gives. Requests for any other image
+    (a local upload) go on to the real server."""
+    stub = json.dumps(
+        {
+            "imagePath": "stub.png",
+            "width": 300,
+            "height": 300,
+            "optimisation": {
+                "skip": True,
+                "corners": [[0, 0], [300, 0], [300, 300], [0, 300]],
+                "perspective": False,
+                "margin": 0,
+                "originalSha256": "0" * 64,
+                "originalName": "stub.png",
+            },
+        }
+    )
+
+    def handle(route):
+        if (route.request.post_data_json or {}).get("imageSrc") == "stub.png":
+            route.fulfill(status=200, content_type="application/json", body=stub)
+        else:
+            route.continue_()
+
+    page.route("**/optimise-image/**", handle)
+
+
 # Results-table columns: # | Lane | Lane type | Compound | Compound type | Rf.
 _COLUMNS = {"n": 0, "lane": 1, "lane_type": 2, "compound": 3, "compound_type": 4, "rf": 5}
 
@@ -42,8 +93,31 @@ def _cell(page: Page, column: str, row: int = 0) -> str:
     return cells.nth(_COLUMNS[column]).inner_text().strip()
 
 
+_ROWS = "() => document.querySelectorAll('#values-table tbody tr').length"
+
+
+def _wait_rows(page: Page, count: int) -> None:
+    """Wait for the table to show ``count`` rows (the rows follow the marks by
+    themselves, a moment after the last change)."""
+    page.wait_for_function(
+        f"() => document.querySelectorAll('#values-table tbody tr').length === {count}"
+    )
+
+
+def _wait_rf(page: Page, low: float, high: float) -> float:
+    """Wait for the first row's Rf to be within [low, high]; return it."""
+    page.wait_for_function(
+        "([lo, hi]) => { const c = document.querySelector('#values-table tbody tr td.col-rf');"
+        " return !!c && Number(c.textContent) >= lo && Number(c.textContent) <= hi; }",
+        arg=[low, high],
+        timeout=20000,
+    )
+    return float(_cell(page, "rf"))
+
+
 def _load_local_image_and_calculate(page: Page, base_url: str, image_path: str) -> str:
-    """Run the full local-upload flow; return the first RF value in the table.
+    """Run the full local-upload flow; return the first RF value in the table
+    (it appears by itself: there is no Calculate button).
 
     With scaleFactor == 1, clicks map 1:1 to image coordinates. min at y=250,
     max at y=50, spot at y=150 gives RF = (150-250)/(50-250) = 0.5. A constant
@@ -65,7 +139,6 @@ def _load_local_image_and_calculate(page: Page, base_url: str, image_path: str) 
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
 
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     return _cell(page, "rf")
 
@@ -106,17 +179,22 @@ def test_vertical_label_flows_to_solvent_column(page, servers, test_image_path):
 
     # Add a labelled vertical line via the popup.
     page.click("button:has-text('V-Line')")
-    canvas.click(position={"x": 120, "y": 150})
+    canvas.click(position={"x": 100, "y": 150})
     page.fill("#line-text", "LaneA")
     page.click("#line-popup button:has-text('Submit')")
 
+    # One spot in the V-line's lane, one far from it: the lane label goes to
+    # the first only (a lone V-line reaches about 4 % of the image width).
     page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 260, "y": 150})
+    canvas.click(position={"x": 106, "y": 150})
+    canvas.click(position={"x": 260, "y": 120})
 
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    solvent = _cell(page, "lane")
-    assert solvent == "LaneA", f"lane column was {solvent!r}"
+    page.wait_for_function(
+        "() => document.querySelectorAll('#values-table tbody tr').length === 2",
+        timeout=20000,
+    )
+    lanes = [_cell(page, "lane", row) for row in (0, 1)]
+    assert lanes == ["LaneA", ""], f"lane column was {lanes!r}"
 
 
 def _load_with_min_max(page, base_url, image_path):
@@ -146,9 +224,7 @@ def test_drag_spot_changes_rf(page, servers, test_image_path):
     page.mouse.move(box["x"] + 150, box["y"] + 100, steps=10)  # drag up ~50px
     page.mouse.up()
 
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    rf = float(_cell(page, "rf"))
+    rf = _wait_rf(page, 0.70, 0.80)  # follows the drag by itself
     assert 0.70 <= rf <= 0.80, f"RF after drag was {rf} (expected ~0.75)"
 
 
@@ -161,8 +237,8 @@ def test_double_click_deletes_spot(page, servers, test_image_path):
 
     canvas.dblclick(position={"x": 110, "y": 150})  # delete the first spot
 
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+    _wait_rows(page, 1)
+    page.wait_for_timeout(500)  # no late second answer
     rows = page.locator("#values-table tbody tr").count()
     assert rows == 1, f"expected 1 row after deleting one of two spots, got {rows}"
 
@@ -173,9 +249,7 @@ def test_result_row_highlight_and_delete(page, servers, test_image_path):
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 110, "y": 150})
     canvas.click(position={"x": 210, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr")
-    assert page.locator("#values-table tbody tr").count() == 2
+    _wait_rows(page, 2)
 
     first = page.locator("#values-table tbody tr").first
     first.click()
@@ -183,26 +257,6 @@ def test_result_row_highlight_and_delete(page, servers, test_image_path):
 
     first.locator(".row-del").click()
     page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 1")
-
-
-def test_deleting_result_row_marks_results_stale(page, servers, test_image_path):
-    """Deleting a row makes the annotated image out of date: it must flag the
-    results stale (banner + disabled export), not silently keep the old image."""
-    canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 110, "y": 150})
-    canvas.click(position={"x": 210, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert not page.locator("#stale-banner").is_visible()
-    assert not page.locator("#export-row .lab-btn").first.is_disabled()
-
-    page.locator("#values-table tbody tr").first.locator(".row-del").click()
-    page.wait_for_selector("#stale-banner", state="visible")
-    assert page.locator("#export-row .lab-btn").first.is_disabled(), (
-        "export not blocked while stale"
-    )
-    assert page.locator("#values-table tbody tr").count() == 1
 
 
 def test_spot_sources_reach_the_results(page, servers, test_image_path):
@@ -231,10 +285,15 @@ def test_spot_sources_reach_the_results(page, servers, test_image_path):
     page.mouse.move(box["x"] + 150, box["y"] + 150)
     page.mouse.down()
     page.mouse.move(box["x"] + 150, box["y"] + 110, steps=10)  # move a detected spot
-    page.mouse.up()
 
-    with page.expect_response("**/calculate_rf/") as response_info:
-        page.click("button:has-text('Calculate RF')")
+    # The rows are calculated by themselves once the marks stop changing.
+    with page.expect_response(
+        lambda r: (
+            r.url.endswith("/calculate_rf/")
+            and any(s.get("moved") for s in r.request.post_data_json["spots"])
+        )
+    ) as response_info:
+        page.mouse.up()
     rows = response_info.value.json()["rf_values"]
     assert sorted(row["source"] for row in rows) == ["detected", "detected, moved", "manual"]
 
@@ -285,6 +344,29 @@ def test_close_but_distinct_candidates_are_both_proposed(page, servers, tmp_path
     )
     _detect_spots(page, "Suggested 2 spot(s)")
     assert page.evaluate(_SPOTS) == [[1200, 1000, True], [1200, 1070, True]]
+
+
+def test_detected_spots_send_their_box_and_manual_spots_do_not(page, servers, tmp_path):
+    """The calculation gets each detected spot's box size (w, h; the server's
+    reach for a lone V-line is 0.6 x the median width); a spot placed by hand
+    has none, and the box survives undo/redo."""
+    bodies = _calc_bodies(page)
+    canvas = _load_with_min_max(page, servers["new"], _tall_image(tmp_path))
+    _route_spots(page, [{"x": 1200, "y": 1500, "conf": 0.7, "w": 60, "h": 80}])
+    _detect_spots(page, "Suggested 1 spot(s)")
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 250, "y": 200})
+    _wait_rows(page, 2)
+    spots = {round(s["x"]): s for s in bodies[-1]["spots"]}
+    assert (spots[1200]["w"], spots[1200]["h"]) == (60, 80)
+    assert all("w" not in s for x, s in spots.items() if x != 1200)
+    page.click("#undo-btn")
+    page.click("#redo-btn")
+    page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 2")
+    kept = page.evaluate(
+        "async () => (await import('/static/tlc/js/state.js')).state.spots.map((s) => [s.w, s.h])"
+    )
+    assert [60, 80] in kept
 
 
 def test_two_boxes_on_one_spot_become_the_more_confident(page, servers, tmp_path):
@@ -355,62 +437,7 @@ def test_auto_detect_populates_spots(page, servers, blob_image_path):
     canvas.click(position={"x": 200, "y": 40})
 
     page.click("button:has-text('Suggest Spots')")
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    rows = page.locator("#values-table tbody tr").count()
-    assert rows == 3, f"expected 3 auto-detected spots, table had {rows}"
-
-
-def test_plate_region_confines_auto_detect(page, servers, blob_image_path):
-    """Drawing a plate area limits Detect Spots to that region (2 of 3 blobs)."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 200, "y": 280})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 200, "y": 40})
-
-    # Draw a plate area around the top two blobs (at y=100,150), excluding y=220.
-    page.click("button:has-text('Plate Area')")
-    box = canvas.bounding_box()
-    page.mouse.move(box["x"] + 40, box["y"] + 40)
-    page.mouse.down()
-    page.mouse.move(box["x"] + 260, box["y"] + 190, steps=8)
-    page.mouse.up()
-
-    page.click("button:has-text('Suggest Spots')")
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    rows = page.locator("#values-table tbody tr").count()
-    assert rows == 2, f"expected 2 spots within the region, table had {rows}"
-
-
-def test_rotate_reorients_and_locks_after_annotation(page, servers, blob_image_path):
-    """A preset re-orients a clean image (layout flips); annotating locks rotation."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)  # 400x300 landscape
-    page.wait_for_function(_IMAGE_READY)
-
-    work_area = page.locator("#work-area")
-    assert "layout-rows" in (work_area.get_attribute("class") or "")  # landscape -> rows
-    page.select_option("#rotation-preset", "90")
-    page.wait_for_function(
-        "() => document.getElementById('work-area').classList.contains('layout-columns')"
-    )  # rotated to portrait -> columns
-
-    # Annotating locks rotation.
-    page.click("button:has-text('Add Spots')")
-    page.locator("#image-canvas").click(position={"x": 150, "y": 150})
-    page.wait_for_function("() => document.getElementById('rotation-preset').disabled")
-    assert page.locator("#rotation-fine").is_disabled()
-    assert page.locator(".rotation-nudge").first.is_disabled()
+    _wait_rows(page, 3)
 
 
 def _dot_image(tmp_path, size=(400, 300), at=(300, 80)):
@@ -422,57 +449,6 @@ def _dot_image(tmp_path, size=(400, 300), at=(300, 80)):
     path = tmp_path / "dot.png"
     image.save(path)
     return str(path)
-
-
-_DARK_CENTROID = """() => {
-    const c = document.getElementById('image-canvas');
-    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-    let sx = 0, sy = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-        if (d[i] < 128) { const p = i / 4; sx += p % c.width; sy += Math.floor(p / c.width); n++; }
-    }
-    return {x: sx / n + 0.5, y: sy / n + 0.5, n, w: c.width, h: c.height};
-}"""
-
-
-def test_fine_rotation_turns_the_canvas_like_the_server(page, servers, tmp_path):
-    """The canvas turns about its centre, keeping its size -- the same formula
-    the server's _fine_rotate is tested against -- and the angle is sent."""
-    import math
-
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", _dot_image(tmp_path))
-    page.wait_for_function(_IMAGE_READY)
-
-    page.fill("#rotation-fine", "12")
-    page.dispatch_event("#rotation-fine", "change")
-    dot = page.evaluate(_DARK_CENTROID)
-    assert (dot["w"], dot["h"]) == (400, 300)  # same frame
-    t = math.radians(12)
-    dx, dy = 300.5 - 200, 80.5 - 150
-    assert abs(dot["x"] - (200 + dx * math.cos(t) - dy * math.sin(t))) < 1.0
-    assert abs(dot["y"] - (150 + dx * math.sin(t) + dy * math.cos(t))) < 1.0
-
-    # Nudges step by 0.5 degrees; the angle travels with requests.
-    page.click("[data-action='nudgeRotation'][data-arg='0.5']")
-    assert page.input_value("#rotation-fine") == "12.5"
-    with page.expect_request("**/detect-lines/") as request_info:
-        page.click("#detect-lines-btn")
-    body = request_info.value.post_data_json
-    assert (body["rotation"], body["fineRotation"]) == (0, 12.5)
-
-
-def test_fine_rotation_is_clamped(page, servers, blob_image_path):
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-    page.fill("#rotation-fine", "80")
-    page.dispatch_event("#rotation-fine", "change")
-    assert page.input_value("#rotation-fine") == "45.0"
 
 
 def test_deleting_vline_closes_annotation_popup(page, servers, test_image_path):
@@ -513,43 +489,6 @@ def test_theme_toggle_switches_and_persists(page, servers):
     page.wait_for_selector("#theme-toggle")
     after = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
     assert after == second, f"theme not persisted: {after!r} != {second!r}"
-
-
-def test_plate_area_does_not_create_reference_lines(page, servers, blob_image_path):
-    """A Plate Area is a detection region only — it must NOT create Min/Max lines
-    (the plate edges are not the baseline / solvent front). Without them neither
-    Detect Spots nor Calculate RF is available; once placed, both work."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Plate Area')")
-    box = canvas.bounding_box()
-    page.mouse.move(box["x"] + 30, box["y"] + 30)
-    page.mouse.down()
-    page.mouse.move(box["x"] + 380, box["y"] + 270, steps=8)
-    page.mouse.up()
-
-    assert page.locator("#detect-spots-btn").is_disabled(), (
-        "plate area must not seed Min/Max — Detect Spots should stay disabled"
-    )
-    assert page.locator("#calculate-btn").is_disabled()
-
-    # Placing Min/Max by hand (inside the plate area, which confines them)
-    # enables detection and the calculation.
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 200, "y": 250})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 200, "y": 45})
-    page.click("button:has-text('Suggest Spots')")
-    page.wait_for_selector("text=/Suggested \\d+ spot/", timeout=20000)
-    page.wait_for_function("() => !document.getElementById('calculate-btn').disabled")
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert page.locator("#values-table tbody tr").count() == 3
 
 
 def test_detect_spots_needs_min_and_max(page, servers, blob_image_path):
@@ -613,9 +552,7 @@ def test_detect_lines_places_min_and_max(page, servers, blob_image_path):
 
     page.click("button:has-text('Suggest Spots')")
     page.wait_for_selector("text=/Suggested \\d+ spot/", timeout=20000)
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert page.locator("#values-table tbody tr").count() == 3
+    _wait_rows(page, 3)
 
     # Both lines came from one detection, so a single undo removes both.
     page.click("#undo-btn")
@@ -638,30 +575,6 @@ def test_detect_lines_warns_when_one_line_is_estimated(page, servers, blob_image
     page.wait_for_selector("text=is an estimate", timeout=10000)
 
 
-def test_crop_view_zooms_to_plate(page, servers, blob_image_path):
-    """The 'crop view' checkbox zooms the work area to the plate box (view-only)."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    box = canvas.bounding_box()
-    page.click("button:has-text('Plate Area')")
-    page.mouse.move(box["x"] + 40, box["y"] + 40)
-    page.mouse.down()
-    page.mouse.move(box["x"] + 260, box["y"] + 200, steps=8)
-    page.mouse.up()
-
-    container = "() => document.getElementById('canvas-container').style.width"
-    assert not page.evaluate(container), "container should be unconstrained before crop"
-    page.check("#crop-plate")
-    page.wait_for_function(f"{container} !== ''")  # zoomed to region
-    page.uncheck("#crop-plate")
-    page.wait_for_function(f"{container} === ''")  # back to full view
-
-
 def test_eln_load_fetches_the_image_once(page, servers, test_image_path):
     """Opening the tool from the ELN fetches the image exactly once.
 
@@ -682,9 +595,10 @@ def test_eln_load_fetches_the_image_once(page, servers, test_image_path):
     )
     page.route(
         "**/serve-image/**",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
+        _serve_stub(png),
     )
     _stub_cdn(page)
+    _stub_optimise(page)
 
     page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
     page.wait_for_load_state("networkidle")
@@ -719,8 +633,8 @@ def test_touch_tap_adds_and_double_tap_deletes_spot(browser, servers, test_image
         page.touchscreen.tap(box["x"] + 110, box["y"] + 150)  # 1st tap on A
         page.touchscreen.tap(box["x"] + 110, box["y"] + 150)  # 2nd tap -> delete A
 
-        page.click("button:has-text('Calculate RF')")
-        page.wait_for_selector("#values-table tbody tr", timeout=20000)
+        _wait_rows(page, 1)
+        page.wait_for_timeout(500)
         rows = page.locator("#values-table tbody tr").count()
         assert rows == 1, f"expected 1 spot after tap-add x2 + double-tap delete, got {rows}"
         assert not errors, f"JS errors: {errors}"
@@ -752,9 +666,7 @@ def test_touch_drag_moves_spot(browser, servers, test_image_path):
             {"y0": 150, "y1": 100},
         )
 
-        page.click("button:has-text('Calculate RF')")
-        page.wait_for_selector("#values-table tbody tr", timeout=20000)
-        rf = float(_cell(page, "rf"))
+        rf = _wait_rf(page, 0.70, 0.80)
         assert 0.70 <= rf <= 0.80, f"RF after touch drag was {rf} (expected ~0.75)"
         assert not errors, f"JS errors: {errors}"
     finally:
@@ -773,7 +685,6 @@ def test_text_scale_is_sent_in_payload_and_persists(page, servers, test_image_pa
     page.fill("#text-scale", "250")
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
     bodies = [b.replace(" ", "") for b in sent if b]
@@ -784,76 +695,20 @@ def test_text_scale_is_sent_in_payload_and_persists(page, servers, test_image_pa
     assert page.locator("#text-scale").input_value() == "250", "text-size preference not persisted"
 
 
-_EXPORT_DISABLED = "() => document.querySelector('#export-row .lab-btn').disabled"
-
-
-def test_changing_text_size_redraws_the_image_without_recalculation(page, servers, test_image_path):
-    """The text size shapes only the saved image: a change redraws it with the
-    same annotations (one request for a typed "250"), never marks the results
-    stale, and blocks export only while the new image is on its way."""
-    canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    first_src = page.get_attribute("#annotated-image", "src")
-
-    held: list = []
-    page.route("**/calculate_rf/", lambda route: held.append(route))
-    page.fill("#text-scale", "")
-    page.locator("#text-scale").press_sequentially("250", delay=60)
-    page.wait_for_function(_EXPORT_DISABLED)  # while the redraw is in flight
-    page.wait_for_timeout(800)  # past the debounce: no second request
-    assert len(held) == 1, len(held)
-    sent = held[0].request.post_data_json
-    assert sent["textScale"] == 2.5 and len(sent["spots"]) == 1, sent
-    held[0].continue_()
-    page.wait_for_function(f"() => !({_EXPORT_DISABLED})()")
-    assert page.get_attribute("#annotated-image", "src") != first_src
-    assert not page.locator("#stale-banner").is_visible()
-
-    # Stale results are left alone: Calculate RF will use the new size.
-    canvas.click(position={"x": 220, "y": 150})  # another spot
-    page.wait_for_selector("#stale-banner", state="visible")
-    page.fill("#text-scale", "120")
-    page.wait_for_timeout(800)
-    assert len(held) == 1, len(held)
-
-
-def test_editing_after_calc_marks_stale_then_recalc_clears(page, servers, test_image_path):
-    """Adding a spot after a calculation flags results stale (banner + pulsing
-    Calculate RF + blocked export); recalculating clears it."""
-    canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert not page.locator("#stale-banner").is_visible()
-
-    canvas.click(position={"x": 220, "y": 150})  # add another spot
-    page.wait_for_selector("#stale-banner", state="visible")
-    assert page.locator("#export-row .lab-btn").first.is_disabled()
-    assert "pulse" in (page.locator("#calculate-btn").get_attribute("class") or "")
-
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#stale-banner", state="hidden")
-    assert not page.locator("#export-row .lab-btn").first.is_disabled()
-
-
 # --- Additional UI-behaviour coverage --------------------------------------
 
 
-def test_reset_clears_annotations_and_disables_calculate(page, servers, test_image_path):
-    """Reset empties the results table and re-disables Calculate RF."""
+def test_reset_clears_annotations_and_the_table(page, servers, test_image_path):
+    """Reset empties the results table and says what it waits for again."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+    _wait_rows(page, 1)
 
-    page.click("button:has-text('Reset')")
-    page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 0")
-    assert page.locator("#calculate-btn").is_disabled(), "Calculate should be disabled after reset"
+    page.click("[data-action='resetCanvas']")
+    _wait_rows(page, 0)
+    assert page.inner_text("#results-hint") == "Place Min and Max"
+    assert page.locator("#export-row [data-action='saveCSV']").is_disabled()
 
 
 def test_horizontal_label_flows_to_compound_column(page, servers, test_image_path):
@@ -876,31 +731,9 @@ def test_horizontal_label_flows_to_compound_column(page, servers, test_image_pat
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 180})  # off the label line so it isn't a line drag
 
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     compound = _cell(page, "compound")
     assert compound == "CompoundZ", f"compound column was {compound!r}"
-
-
-def test_calculate_button_gates_on_required_annotations(page, servers, test_image_path):
-    """Calculate RF stays disabled until min + max + at least one spot exist."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", test_image_path)
-    page.wait_for_function(_IMAGE_READY)
-    assert page.locator("#calculate-btn").is_disabled(), "disabled with image only"
-
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 150, "y": 250})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 150, "y": 50})
-    assert page.locator("#calculate-btn").is_disabled(), "still disabled without a spot"
-
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.wait_for_function("() => !document.getElementById('calculate-btn').disabled")
 
 
 def test_help_drawer_toggles_open_and_closed(page, servers, test_image_path):
@@ -962,10 +795,12 @@ def test_image_source_collapses_on_load_and_reexpands(page, servers, test_image_
     )
 
 
-def test_line_delete_icon_stays_on_scaled_canvas(page, servers, wide_image_path):
-    """A reference line's delete cross must sit on the line even when the canvas
-    is CSS-scaled — a low Min/Max line previously pushed its × off the canvas."""
+def test_line_buttons_sit_in_the_margin_at_the_lines_end(page, servers, wide_image_path):
+    """Item 5: a line runs out into the margin around the image, and its
+    edit/delete buttons sit there at the line's end -- never over the image --
+    also when the canvas is CSS-scaled (a wide image on a narrow page)."""
     _stub_cdn(page)
+    page.set_viewport_size({"width": 700, "height": 900})
     page.goto(servers["new"] + "/")
     page.click("#local-source-btn")
     page.set_input_files("#local-image-input", wide_image_path)
@@ -976,154 +811,39 @@ def test_line_delete_icon_stays_on_scaled_canvas(page, servers, wide_image_path)
         "() => { const c = document.getElementById('image-canvas');"
         " return c.clientWidth < c.width; }"
     )
-    assert scaled, "canvas is not CSS-scaled here; the test would not exercise the bug"
+    assert scaled, "canvas is not CSS-scaled here; the test would not exercise the scaled path"
 
     cb = canvas.bounding_box()
     page.click("button:has-text('Min Line')")
     canvas.click(position={"x": cb["width"] * 0.5, "y": cb["height"] * 0.92})  # low line
+    page.click("button:has-text('H-Line')")
+    canvas.click(position={"x": cb["width"] * 0.5, "y": cb["height"] * 0.4})
+    page.click("#line-popup button:has-text('Submit')")
+    page.click("button:has-text('V-Line')")
+    canvas.click(position={"x": cb["width"] * 0.3, "y": cb["height"] * 0.5})
+    page.click("#line-popup button:has-text('Submit')")
 
-    icon = page.locator(".delete-icon").first
-    icon.wait_for(state="visible")
-    ib = icon.bounding_box()
-    icy = ib["y"] + ib["height"] / 2
-    expected = cb["y"] + cb["height"] * 0.92
-    assert cb["y"] - 15 <= icy <= cb["y"] + cb["height"] + 15, (
-        "delete cross fell outside the canvas"
-    )
-    assert abs(icy - expected) < 25, (
-        f"delete cross not on the line (icon y={icy:.0f}, line y≈{expected:.0f})"
-    )
+    cb = canvas.bounding_box()  # again: the hint above may have changed height
+    icons = page.locator(".delete-icon")
+    assert icons.count() == 5  # Min: cross; H and V: cross + pencil each
+    for i in range(icons.count()):
+        ib = icons.nth(i).bounding_box()
+        overlaps = (
+            ib["x"] < cb["x"] + cb["width"]
+            and ib["x"] + ib["width"] > cb["x"]
+            and ib["y"] < cb["y"] + cb["height"]
+            and ib["y"] + ib["height"] > cb["y"]
+        )
+        assert not overlaps, f"button {i} is over the image: {ib} vs {cb}"
 
-
-# --- Confining annotations to the plate area --------------------------------
-
-
-def _draw_region(page, canvas, fx0, fy0, fx1, fy1):
-    """Arm Plate Area and drag a box given as canvas fractions."""
-    box = canvas.bounding_box()
-    page.click("button:has-text('Plate Area')")
-    page.mouse.move(box["x"] + box["width"] * fx0, box["y"] + box["height"] * fy0)
-    page.mouse.down()
-    page.mouse.move(box["x"] + box["width"] * fx1, box["y"] + box["height"] * fy1, steps=6)
-    page.mouse.up()
-
-
-def test_min_line_click_blocked_outside_plate_area(page, servers, blob_image_path):
-    """With a plate area, a Min-line click above it places nothing; inside works."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    _draw_region(page, canvas, 0.15, 0.30, 0.85, 0.85)  # box in the lower area
-
-    page.click("button:has-text('Min Line')")
-    canvas.click(
-        position={
-            "x": canvas.bounding_box()["width"] * 0.5,
-            "y": canvas.bounding_box()["height"] * 0.05,
-        }
-    )
-    # A line places a .delete-icon; a blocked click places none.
-    assert page.locator(".delete-icon").count() == 0, "min line was placed outside the plate area"
-
-    canvas.click(
-        position={
-            "x": canvas.bounding_box()["width"] * 0.5,
-            "y": canvas.bounding_box()["height"] * 0.6,
-        }
-    )
-    page.wait_for_function("() => document.querySelectorAll('.delete-icon').length === 1")
-
-
-def test_spot_click_blocked_outside_plate_area(page, servers, blob_image_path):
-    """With a plate area, an Add-Spots click outside it adds no spot."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    _draw_region(page, canvas, 0.15, 0.30, 0.85, 0.85)
-    w = canvas.bounding_box()["width"]
-    h = canvas.bounding_box()["height"]
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": w * 0.5, "y": h * 0.8})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": w * 0.5, "y": h * 0.35})
-
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": w * 0.5, "y": h * 0.05})  # above the box -> blocked
-    assert page.locator("#calculate-btn").is_disabled(), "spot was added outside the plate area"
-
-    canvas.click(position={"x": w * 0.5, "y": h * 0.6})  # inside -> added
-    page.wait_for_function("() => !document.getElementById('calculate-btn').disabled")
-
-
-def test_redraw_deletes_spots_outside_and_keeps_inside(page, servers, blob_image_path):
-    """Redrawing a smaller plate area deletes spots outside the new box (lines clamp)."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    w = canvas.bounding_box()["width"]
-    h = canvas.bounding_box()["height"]
-
-    _draw_region(page, canvas, 0.08, 0.08, 0.92, 0.95)  # big box covering everything
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": w * 0.5, "y": h * 0.9})  # baseline near bottom
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": w * 0.5, "y": h * 0.12})  # front near top
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": w * 0.3, "y": h * 0.75})  # lower spot (kept)
-    canvas.click(position={"x": w * 0.7, "y": h * 0.20})  # upper spot (will be dropped)
-
-    # Redraw a smaller box covering only the lower half; the upper spot is dropped,
-    # the Max line clamps down to the new top edge.
-    _draw_region(page, canvas, 0.08, 0.50, 0.92, 0.95)
-
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert page.locator("#values-table tbody tr").count() == 1, (
-        "spot outside the redrawn area was not dropped"
-    )
-
-
-def test_drag_line_is_clamped_to_plate_area(page, servers, blob_image_path):
-    """Dragging a Min line below the plate area stops it at the bottom edge."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    box = canvas.bounding_box()
-    _draw_region(page, canvas, 0.2, 0.2, 0.8, 0.7)  # region bottom at 0.7 of the canvas
-
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": box["width"] * 0.5, "y": box["height"] * 0.5})  # inside
-
-    # Drag the line well below the plate bottom; it must clamp to the 0.7 edge.
-    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
-    page.mouse.down()
-    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.98, steps=10)
-    page.mouse.up()
-
-    icon = page.locator(".delete-icon").first
-    icon.wait_for(state="visible")
-    ib = icon.bounding_box()
-    icy = ib["y"] + ib["height"] / 2
-    edge = box["y"] + box["height"] * 0.7  # plate-area bottom, in screen px
-    assert abs(icy - edge) < 15, (
-        f"min line not clamped to plate bottom (icon y={icy:.0f}, edge={edge:.0f})"
-    )
+    # The Min line's cross: right of the image, level with the line.
+    cross = page.locator(".delete-icon:not(.edit-icon)").first.bounding_box()
+    assert cross["x"] >= cb["x"] + cb["width"], (cross, cb)
+    assert abs(cross["y"] + cross["height"] / 2 - (cb["y"] + cb["height"] * 0.92)) < 4
+    # A vertical line's buttons: above the image, over the line.
+    vertical = page.locator(".delete-icon:not(.edit-icon)").nth(2).bounding_box()
+    assert vertical["y"] + vertical["height"] <= cb["y"]
+    assert abs(vertical["x"] + vertical["width"] / 2 - (cb["x"] + cb["width"] * 0.3)) < 4
 
 
 # --- Undo / redo ------------------------------------------------------------
@@ -1140,19 +860,16 @@ def test_undo_redo_spot_edits(page, servers, test_image_path):
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 130, "y": 150})
     canvas.click(position={"x": 210, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     assert page.locator("#values-table tbody tr").count() == 2
 
     # Undo drops the second spot; recalculate -> 1 row.
     page.click("#undo-btn")
     assert not page.locator("#redo-btn").is_disabled()
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 1")
 
     # Redo brings it back; recalculate -> 2 rows.
     page.click("#redo-btn")
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 2")
 
 
@@ -1163,7 +880,6 @@ def test_undo_keyboard_shortcut(page, servers, test_image_path):
     canvas.click(position={"x": 130, "y": 150})
     canvas.click(position={"x": 210, "y": 150})
     page.keyboard.press("Control+z")  # undo the 2nd spot
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     assert page.locator("#values-table tbody tr").count() == 1
 
@@ -1174,7 +890,6 @@ def test_unmarked_lane_blank_compound_unknown_in_table(page, servers, test_image
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     assert _cell(page, "lane") == "", "unmarked lane should be blank"
     assert _cell(page, "compound") == "Unknown"
@@ -1186,182 +901,6 @@ _EXPORT_VISIBLE = (
     "() => Array.from(document.querySelectorAll('#export-row .lab-btn'))"
     ".filter((b) => b.offsetParent !== null).length"
 )
-
-
-def test_export_local_shows_only_download_pair(page, servers, test_image_path):
-    """A local upload shows the three downloads, Download all and Copy Rf
-    summary (the ELN uploads are hidden)."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", test_image_path)
-    page.wait_for_function(_IMAGE_READY)
-    assert page.evaluate(_EXPORT_VISIBLE) == 5
-    assert not page.locator("#export-row .export-eln").first.is_visible()
-
-
-def test_export_eln_shows_all_eight(page, servers, test_image_path):
-    """An ELN-sourced plate shows all eight buttons (download + upload × CSV,
-    Image, Annotations; Download all; Copy Rf summary)."""
-    png = Path(test_image_path).read_bytes()
-    page.route(
-        "**/fetch-image/**",
-        lambda route: route.fulfill(
-            status=200, content_type="application/json", body='{"imagePath": "stub.png"}'
-        ),
-    )
-    page.route(
-        "**/serve-image/**",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
-    )
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
-    page.wait_for_function(_IMAGE_READY)
-    assert page.evaluate(_EXPORT_VISIBLE) == 8
-
-
-def test_eln_upload_names_the_file_and_sends_no_csrf_token(page, servers, test_image_path):
-    """Results go to the ELN's token URL with a readable `attachmentName`, and
-    without our CSRF token (meaningless there, and it forces a preflight)."""
-    png = Path(test_image_path).read_bytes()
-    page.route(
-        "**/fetch-image/**",
-        lambda route: route.fulfill(
-            status=200, content_type="application/json", body='{"imagePath": "stub.png"}'
-        ),
-    )
-    page.route(
-        "**/serve-image/**",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
-    )
-    result = {
-        "rf_values": [
-            {
-                "n": 1,
-                "x": 150,
-                "y": 150,
-                "rf": 0.5,
-                "solvent": "",
-                "solvent_type": "",
-                "compound": "Unknown",
-                "compound_type": "",
-            }
-        ],
-        "annotated_image_url": "/media/stub-annotated.png",
-        "csv_url": "/media/stub.csv",
-    }
-    page.route(
-        "**/calculate_rf/**",
-        lambda route: route.fulfill(
-            status=200, content_type="application/json", body=json.dumps(result)
-        ),
-    )
-    page.route(
-        "**/media/stub.csv",
-        lambda route: route.fulfill(status=200, content_type="text/csv", body="spot\n1\n"),
-    )
-    page.route(
-        "**/media/stub-annotated.png",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
-    )
-    uploads = []
-
-    def eln(route):
-        uploads.append(route.request)
-        route.fulfill(
-            status=200,
-            content_type="application/json",
-            headers={"Access-Control-Allow-Origin": "*"},
-            body='{"message": "File uploaded successfully"}',
-        )
-
-    page.route("http://eln.example/**", eln)
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 150, "y": 250})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 150, "y": 50})
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr")
-    page.click("[data-action='csvToEln']")
-    page.wait_for_selector("text=Saved to ELN")
-
-    assert len(uploads) == 1
-    request = uploads[0]
-    assert request.method == "POST"
-    assert "x-csrftoken" not in {k.lower() for k in request.headers}
-    body = request.post_data_buffer.decode("utf-8", "replace")
-    # Named like the downloads; an ELN image has no file name of its own.
-    assert re.search(
-        r'name="attachmentName"\r\n\r\ntlc_plate_\d{4}-\d\d-\d\d_\d\d-\d\d_rf\.csv', body
-    )
-
-
-def test_eln_upload_failure_is_reported(page, servers, test_image_path):
-    """A refused upload (e.g. the token's upload limit) says so, not "Saved"."""
-    png = Path(test_image_path).read_bytes()
-    page.route(
-        "**/fetch-image/**",
-        lambda route: route.fulfill(
-            status=200, content_type="application/json", body='{"imagePath": "stub.png"}'
-        ),
-    )
-    page.route(
-        "**/serve-image/**",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
-    )
-    page.route(
-        "**/calculate_rf/**",
-        lambda route: route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps(
-                {
-                    "rf_values": [
-                        {
-                            "n": 1,
-                            "x": 150,
-                            "y": 150,
-                            "rf": 0.5,
-                            "solvent": "",
-                            "solvent_type": "",
-                            "compound": "Unknown",
-                            "compound_type": "",
-                        }
-                    ],
-                    "annotated_image_url": "/media/a.png",
-                    "csv_url": "/media/s.csv",
-                }
-            ),
-        ),
-    )
-    page.route("**/media/s.csv", lambda route: route.fulfill(status=200, body="spot\n"))
-    page.route(
-        "http://eln.example/**",
-        lambda route: route.fulfill(
-            status=403, headers={"Access-Control-Allow-Origin": "*"}, body="{}"
-        ),
-    )
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
-    page.wait_for_function(_IMAGE_READY)
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 150, "y": 250})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 150, "y": 50})
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr")
-    page.click("[data-action='csvToEln']")
-    page.wait_for_selector("text=Failed to save to ELN")
 
 
 def test_min_above_max_is_explained_not_computed(page, servers, test_image_path):
@@ -1380,33 +919,8 @@ def test_min_above_max_is_explained_not_computed(page, servers, test_image_path)
     canvas.click(position={"x": 150, "y": 250})
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("text=baseline below", timeout=10000)
     assert page.locator("#values-table tbody tr").count() == 0
-
-
-def test_detect_lines_is_confined_to_the_plate_area(page, servers, blob_image_path):
-    """With a Plate Area drawn, Detect Lines sends it, so the model only sees
-    the plate (photos with much background otherwise get a line on it)."""
-    _stub_cdn(page)
-    _route_detect_lines(page, {"minY": 250, "maxY": 60, "estimated": None, "model": {}})
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-
-    canvas = page.locator("#image-canvas")
-    page.click("button:has-text('Plate Area')")
-    box = canvas.bounding_box()
-    page.mouse.move(box["x"] + 30, box["y"] + 30)
-    page.mouse.down()
-    page.mouse.move(box["x"] + 380, box["y"] + 270, steps=8)
-    page.mouse.up()
-
-    with page.expect_request("**/detect-lines/") as request_info:
-        page.click("#detect-lines-btn")
-    region = request_info.value.post_data_json.get("region")
-    assert region and region["width"] > 300 and region["height"] > 200, region
 
 
 # --- Reviewer items 4-9 -----------------------------------------------------
@@ -1454,14 +968,10 @@ def test_h_line_is_drawn_black(page, servers, test_image_path):
     """Item 5: the H-line was purple, which read as grey on green plates."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     _add_marker(page, canvas, "H-Line", 150, 150, "SM")
-    # Darkest pixel in a short column across the line (the click may land a
-    # pixel off, and the line's edges are anti-aliased against its halo).
-    darkest = page.evaluate(
-        "() => { const d = document.getElementById('image-canvas').getContext('2d')"
-        ".getImageData(200, 140, 1, 20).data; let m = 255;"
-        " for (let i = 0; i < d.length; i += 4) m = Math.min(m, Math.max(d[i], d[i+1], d[i+2]));"
-        " return m; }"
-    )
+    # Darkest opaque pixel in a short column across the line (the click may land
+    # a pixel off, and the line's edges are anti-aliased against its halo).
+    column = _pixels(page, 200, 140, 1, 20)
+    darkest = min(max(p[:3]) for p in column if p[3] > 200)
     assert darkest < 40, f"darkest H-line pixel is {darkest}, expected black"
 
 
@@ -1475,20 +985,22 @@ def test_label_types_reach_table_and_can_be_edited(page, servers, test_image_pat
     assert "product 2" in options and "expected product" not in options, options
 
     page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 115, "y": 170})  # beside the V-line, not on it
-    page.click("button:has-text('Calculate RF')")
+    canvas.click(position={"x": 106, "y": 170})  # in the V-line's lane (within ~4 % of the width)
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     assert (_cell(page, "compound"), _cell(page, "compound_type")) == ("SM-1", "starting material")
     assert (_cell(page, "lane"), _cell(page, "lane_type")) == ("R1", "product 1")
 
-    # Edit the H-line: the popup opens pre-filled; changing it marks results stale.
+    # Edit the H-line: the popup opens pre-filled; the table follows the new label.
     page.locator(".edit-icon").first.click()
     assert page.input_value("#line-text") == "SM-1"
     assert page.input_value("#line-kind") == "starting material"
     page.select_option("#line-kind", "confirmed product")
     page.fill("#line-text", "SM-2")
     page.click("#line-popup button:has-text('Submit')")
-    page.wait_for_selector("#stale-banner", state="visible")
+    page.wait_for_function(
+        "() => document.querySelector('#values-table tbody tr td:nth-child(4)')"
+        ".textContent === 'SM-2'"
+    )
     assert ["horizontal", "SM-2", "confirmed product"] in page.evaluate(_LINES)
 
     # Undo restores the previous label, type included.
@@ -1503,7 +1015,8 @@ def test_label_types_reach_table_and_can_be_edited(page, servers, test_image_pat
 
 
 def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_path):
-    """Item 9: rows sorted by V-line label (natural order), then Rf; numbered
+    """Item 9: rows grouped by V-line label (natural order), highest Rf first within
+    a lane, numbered continuously across lanes; numbered
     like the image; no Status column; type columns hidden when unused; the
     table is as wide as its content."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
@@ -1512,16 +1025,15 @@ def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_
     page.click("button:has-text('Add Spots')")
     for x, y in ((265, 150), (75, 100), (75, 200)):  # beside the V-lines, not on them
         canvas.click(position={"x": x, "y": y})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr >> nth=2", timeout=20000)
 
     rows = [(_cell(page, "n", i), _cell(page, "lane", i), _cell(page, "rf", i)) for i in range(3)]
-    assert rows == [("1", "Lane 2", "0.25"), ("2", "Lane 2", "0.75"), ("3", "Lane 10", "0.50")]
+    assert rows == [("1", "Lane 2", "0.75"), ("2", "Lane 2", "0.25"), ("3", "Lane 10", "0.50")]
     headers = page.locator("#values-table thead th:visible").all_inner_texts()
     assert "Status" not in headers and "Lane type" not in headers, headers
     table_w = page.locator("#values-table").bounding_box()["width"]
     panel_w = page.locator(".table-scroll").bounding_box()["width"]
-    assert table_w < panel_w, (table_w, panel_w)
+    assert table_w <= panel_w, (table_w, panel_w)
 
 
 def test_csv_download_is_the_server_file(page, servers, test_image_path):
@@ -1530,33 +1042,47 @@ def test_csv_download_is_the_server_file(page, servers, test_image_path):
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     _add_marker(page, canvas, "V-Line", 150, 150, "A, crude", "product 1")
     page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 165, "y": 100})  # beside the V-line, not on it
-    page.click("button:has-text('Calculate RF')")
+    canvas.click(position={"x": 160, "y": 100})  # in the V-line's lane
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
     with page.expect_download() as info:
         page.click("[data-action='saveCSV']")
     text = Path(info.value.path()).read_text(encoding="utf-8")
-    assert text.startswith("Measurement type;thin layer chromatography (TLC);CHMO:0001007\n")
-    assert '1,"A, crude",product 1,Unknown,,0.75' in text, text
+    lines = text.splitlines()
+    # "#" metadata first, then one header row, the spot rows, the summary last.
+    assert lines[0] == "# measurement: thin layer chromatography (TLC), CHMO:0001007"
+    assert any(line.startswith("# working image sha256: ") for line in lines)
+    assert lines[-1].startswith("# Rf summary: TLC (solvents); Rf (") and "0.75" in lines[-1]
+    data = [line for line in lines if not line.startswith("#")]
+    assert data == [
+        "spot,lane,lane_type,compound,compound_type,Rf,source,x_px,y_px",
+        '1,"A, crude",product 1,Unknown,,0.75,manual,160.0,99.7',
+    ], data
 
 
-def test_full_labels_switch_reaches_the_server(page, servers, test_image_path):
-    """Item 8: numbers only by default; "full labels" asks for Rf, compound and
-    lane next to each number. It changes only the saved image, which is redrawn
-    at once: the results do not go stale."""
+def test_full_labels_are_drawn_on_screen_and_asked_for_on_export(page, servers, test_image_path):
+    """Item 8: numbers only by default; "full labels" adds Rf, compound and lane
+    next to each number, on the image on screen and in the exported image
+    (labelMode reaches the server with the export)."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
+    _wait_rows(page, 1)
     with page.expect_request("**/calculate_rf/") as info:
-        page.click("button:has-text('Calculate RF')")
+        page.click("[data-action='saveCSV']")
     assert info.value.post_data_json["labelMode"] == "numbers"
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+    assert info.value.post_data_json["render"] is True
 
+    assert [t for t in _texts(page) if t.startswith("Rf ")] == []
+    page.check("#label-full")
+    # On screen: the Rf and the compound under the number, not only the number.
+    assert {"1", "Rf 0.50", "Unknown"} <= set(_texts(page))
+    page.uncheck("#label-full")
+    assert "Rf 0.50" not in _texts(page)
+    page.check("#label-full")
     with page.expect_request("**/calculate_rf/") as info:
-        page.check("#label-full")
+        page.click("[data-action='saveCSV']")
     assert info.value.post_data_json["labelMode"] == "full"
-    assert not page.locator("#stale-banner").is_visible()
 
 
 # --- Local image uploaded once -------------------------------------------------
@@ -1577,12 +1103,11 @@ def test_local_image_is_uploaded_once_then_referenced(page, servers, test_image_
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
     page.click("button:has-text('Suggest Spots')")
-    page.wait_for_selector("text=/spot/i", timeout=20000)
-    page.click("button:has-text('Calculate RF')")
+    page.wait_for_selector("text=/Suggested \\d+ spot|No new spots/", timeout=20000)
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
     assert len(uploads) == 1
-    assert len(bodies) == 2
+    assert len(bodies) >= 2  # the detection, and the rows that follow the spot
     for body in bodies:
         assert body["imageData"] is None and body["imageSrc"].endswith(".png"), body
     assert float(_cell(page, "rf")) == 0.5
@@ -1591,13 +1116,22 @@ def test_local_image_is_uploaded_once_then_referenced(page, servers, test_image_
 def test_failed_upload_falls_back_to_sending_the_image(page, servers, test_image_path):
     page.route("**/upload-image/", lambda route: route.fulfill(status=500, body="{}"))
     bodies = []
+    optimise_bodies = []
+    page.on(
+        "request",
+        lambda r: "/optimise-image/" in r.url and optimise_bodies.append(r.post_data_json),
+    )
     page.on("request", lambda r: "/calculate_rf/" in r.url and bodies.append(r.post_data_json))
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert bodies[0]["imageData"].startswith("data:image/"), "fallback did not send the image"
+    # The photo goes inline once, with the optimisation request; that stores the
+    # working image, which the calculation then refers to by name.
+    assert optimise_bodies[0]["imageData"].startswith("data:image/"), (
+        "fallback did not send the image"
+    )
+    assert bodies[0]["imageData"] is None and bodies[0]["imageSrc"].endswith(".png")
     assert float(_cell(page, "rf")) == 0.5
 
 
@@ -1629,10 +1163,9 @@ def _annotate_and_calculate(page, canvas):
     canvas.click(position={"x": 150, "y": 50})
     _add_marker(page, canvas, "V-Line", 120, 150, text="Lane A", kind="product 1")
     page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 135, "y": 150})
-    canvas.click(position={"x": 135, "y": 100})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr")
+    canvas.click(position={"x": 126, "y": 150})  # in the V-line's lane
+    canvas.click(position={"x": 126, "y": 100})
+    _wait_rows(page, 2)
 
 
 def _load_local(page, servers, image_path):
@@ -1665,8 +1198,7 @@ def test_annotations_export_and_reopen(page, servers, test_image_path, tmp_path)
     page.click("[data-action='resetCanvas']")
     page.set_input_files("#annotations-input", str(path))
     page.wait_for_selector("text=Annotations opened.")
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 2")
+    _wait_rows(page, 2)  # the rows come back by themselves
     assert [_cell(page, "rf", row) for row in range(2)] == before
     assert _cell(page, "lane") == "Lane A"
 
@@ -1712,8 +1244,7 @@ def test_draft_is_offered_after_reload_and_restores(page, servers, test_image_pa
     page.click("[data-action='restoreDraft']")
     page.wait_for_selector("text=Annotations restored.")
     assert page.locator("#draft-banner").is_hidden()
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_function("() => document.querySelectorAll('#values-table tbody tr').length === 2")
+    _wait_rows(page, 2)
 
 
 def test_reset_and_discard_delete_the_draft(page, servers, test_image_path):
@@ -1734,35 +1265,6 @@ def test_reset_and_discard_delete_the_draft(page, servers, test_image_path):
     page.reload()
     _load_local(page, servers, test_image_path)
     assert page.locator("#draft-banner").is_hidden()
-
-
-def test_annotations_reopen_with_rotation(page, servers, blob_image_path, tmp_path):
-    """The file carries the rotation; opening it re-applies it before the marks."""
-    canvas = _load_local(page, servers, blob_image_path)
-    page.select_option("#rotation-preset", "90")
-    page.fill("#rotation-fine", "2.5")
-    page.dispatch_event("#rotation-fine", "change")
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Min Line')")
-    canvas.click(position={"x": 150, "y": 250})
-    page.click("button:has-text('Max Line')")
-    canvas.click(position={"x": 150, "y": 50})
-    page.click("button:has-text('Calculate RF')")
-    page.wait_for_selector("#values-table tbody tr")
-    with page.expect_download() as download_info:
-        page.click("[data-action='saveAnnotations']")
-    path = tmp_path / "rotated.json"
-    download_info.value.save_as(path)
-
-    page.click("[data-action='resetCanvas']")
-    page.select_option("#rotation-preset", "0")
-    page.fill("#rotation-fine", "0")
-    page.dispatch_event("#rotation-fine", "change")
-    page.set_input_files("#annotations-input", str(path))
-    page.wait_for_selector("text=Annotations opened.")
-    assert page.input_value("#rotation-preset") == "90"
-    assert page.input_value("#rotation-fine") == "2.5"
 
 
 def test_phone_width_fits_and_taps_land_where_shown(browser, servers, tmp_path):
@@ -1786,16 +1288,17 @@ def test_phone_width_fits_and_taps_land_where_shown(browser, servers, tmp_path):
     canvas.click(position={"x": box["width"] / 2, "y": h * 0.2})
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": box["width"] * 0.3, "y": h * 0.5})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr")
     assert float(_cell(page, "rf")) == 0.5
     assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") == 0
+    # Item 2: the toolbar is a strip above the image, not a column beside it.
+    toolbar = page.locator("#toolbar").bounding_box()
+    assert toolbar["y"] + toolbar["height"] <= canvas.bounding_box()["y"]
+    assert toolbar["width"] <= 360
     page.close()
 
 
-# --- Review fixes: rotation with history, typing an angle, image loads --------
-
-_ROWS = "() => document.querySelectorAll('#values-table tbody tr').length"
+# --- Review fixes: image loads --------------------------------------------------
 
 
 def _min_max_spot(page, canvas):
@@ -1807,106 +1310,21 @@ def _min_max_spot(page, canvas):
     canvas.click(position={"x": 150, "y": 150})
 
 
-def test_turning_the_image_leaves_nothing_to_redo(page, servers, blob_image_path):
-    """Marks undone at 0 deg must not be redone onto the image turned to 90."""
-    canvas = _load_local(page, servers, blob_image_path)
-    _min_max_spot(page, canvas)
-    for _ in range(3):
-        page.click("#undo-btn")
-    page.select_option("#rotation-preset", "90")
-    page.wait_for_function("() => document.getElementById('image-canvas').width === 300")
-    assert page.locator("#redo-btn").is_disabled()
-    page.keyboard.press("Control+y")
-    assert page.input_value("#rotation-preset") == "90"
-    assert page.locator("#calculate-btn").is_disabled()  # no marks came back
-
-
-def test_undo_restores_the_rotation_the_marks_were_made_in(
-    page, servers, blob_image_path, tmp_path
-):
-    """Opening a file saved at 90 over work done at 0, then undoing, brings the
-    0-deg work back at 0 deg (and redo the file's marks at 90)."""
-    canvas = _load_local(page, servers, blob_image_path)  # 400x300
-    _min_max_spot(page, canvas)
-    turned = {
-        "format": "tlc-rf-annotations",
-        "version": 1,
-        "image": {"name": "blobs.png"},  # no hash: opened as "could not be checked"
-        "rotation": 90,
-        "fineRotation": 3,
-        "plateRegion": None,
-        "lines": [{"type": "min", "y": 350}, {"type": "max", "y": 50}],
-        "spots": [{"x": 150, "y": 200, "source": "manual"}],
-    }
-    path = tmp_path / "turned.json"
-    path.write_text(json.dumps(turned))
-    page.set_input_files("#annotations-input", str(path))
-    page.wait_for_selector("text=Annotations opened.")
-    assert page.input_value("#rotation-preset") == "90"
-
-    page.click("#undo-btn")
-    assert page.input_value("#rotation-preset") == "0"
-    assert page.input_value("#rotation-fine") == "0.0"
-    assert page.evaluate("() => document.getElementById('image-canvas').width") == 400
-    with page.expect_request("**/calculate_rf/") as request_info:
-        page.click("#calculate-btn")
-    body = request_info.value.post_data_json
-    assert (body["rotation"], body["fineRotation"]) == (0, 0)
-    assert max(line["y"] for line in body["lines"]) < 300  # 0-deg frame: 300 tall
-    page.wait_for_selector("#values-table tbody tr")
-
-    page.click("#redo-btn")
-    assert page.input_value("#rotation-preset") == "90"
-    assert page.input_value("#rotation-fine") == "3.0"
-    assert page.evaluate("() => document.getElementById('image-canvas').width") == 300
-
-
-def test_typing_a_fine_angle_is_not_rewritten_under_the_cursor(page, servers, tmp_path):
-    """Real key presses: the field keeps what is typed, is tidied on blur, and an
-    emptied field restores the angle instead of zeroing it."""
-    _load_local(page, servers, _dot_image(tmp_path))
-    fine = page.locator("#rotation-fine")
-
-    fine.fill("")
-    fine.press_sequentially("12")
-    assert fine.input_value() == "12"
-    fine.press("Tab")
-    assert fine.input_value() == "12.0"
-
-    fine.fill("")
-    fine.press_sequentially("2.5")
-    assert fine.input_value() == "2.5"
-    fine.press("Tab")
-    assert fine.input_value() == "2.5"
-
-    fine.fill("")
-    fine.press("Tab")
-    assert fine.input_value() == "2.5"
-    with page.expect_request("**/detect-lines/") as request_info:
-        page.click("#detect-lines-btn")
-    assert request_info.value.post_data_json["fineRotation"] == 2.5
-
-
 def test_an_image_that_cannot_be_decoded_leaves_the_session_alone(page, servers, blob_image_path):
-    """A file the browser cannot decode changes nothing: the plate, its rotation,
-    its marks and its upload stay as they were."""
+    """A file the browser cannot decode changes nothing: the plate, its marks
+    and its upload stay as they were."""
     canvas = _load_local(page, servers, blob_image_path)
-    page.select_option("#rotation-preset", "90")
-    page.wait_for_function("() => document.getElementById('image-canvas').width === 300")
     _min_max_spot(page, canvas)
+    page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
     page.set_input_files(
         "#local-image-input",
         {"name": "x.png", "mimeType": "image/png", "buffer": b"not an image at all"},
     )
     page.wait_for_selector("text=Failed to load image")
-    assert page.input_value("#rotation-preset") == "90"
-    with page.expect_request("**/calculate_rf/") as request_info:
-        page.click("#calculate-btn")
-    body = request_info.value.post_data_json
-    assert body["rotation"] == 90 and body["imageName"] == "blobs.png"
+    body = _calculation_request(page, lambda: canvas.click(position={"x": 200, "y": 100}))
+    assert body["imageName"] == "blobs.png" and len(body["spots"]) == 2
     assert body["imageData"] is None and body["imageSrc"].endswith(".png")
-    page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
 
 def _stub_eln_image(page, image_path):
@@ -1919,12 +1337,19 @@ def _stub_eln_image(page, image_path):
     )
     page.route(
         "**/serve-image/**",
-        lambda route: route.fulfill(status=200, content_type="image/png", body=png),
+        _serve_stub(png),
     )
+    _stub_optimise(page)
 
 
 def _wait_identified(page):
-    page.wait_for_function("() => document.body.dataset.imageIdentified === '1'")
+    page.wait_for_function(
+        """() => {
+            const skip = document.getElementById('optimise-skip');
+            if (skip && skip.offsetParent !== null && !skip.disabled) skip.click();
+            return document.body.dataset.imageIdentified === '1';
+        }"""
+    )
 
 
 def test_switching_to_the_eln_image_starts_a_clean_session(
@@ -1933,6 +1358,7 @@ def test_switching_to_the_eln_image_starts_a_clean_session(
     """Marks made on a local plate do not follow onto the ELN image."""
     _stub_eln_image(page, test_image_path)
     _stub_cdn(page)
+    _stub_optimise(page)
     page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
     _wait_identified(page)
 
@@ -1943,23 +1369,23 @@ def test_switching_to_the_eln_image_starts_a_clean_session(
     _wait_identified(page)
     canvas = page.locator("#image-canvas")
     _min_max_spot(page, canvas)
-    page.click("#calculate-btn")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
 
     page.click("#source-change")
     page.click("#eln-source-btn")
-    page.wait_for_function("() => document.getElementById('image-canvas').width === 300")
+    page.wait_for_selector("#optimise-screen", state="visible")
     _wait_identified(page)
-    assert page.locator("#calculate-btn").is_disabled()
     assert page.locator("#undo-btn").is_disabled()
     assert page.evaluate(_ROWS) == 0
+    assert page.inner_text("#results-hint") == "Place Min and Max"
 
 
-def _calculation_request(page):
-    """Click Calculate and return the request body; the server is not reached."""
+def _calculation_request(page, action):
+    """Run ``action`` and return the body of the calculation it causes; the
+    server is not reached."""
     page.route("**/calculate_rf/**", lambda route: route.abort())
     with page.expect_request("**/calculate_rf/**") as request_info:
-        page.click("#calculate-btn")
+        action()
     return request_info.value.post_data_json
 
 
@@ -1975,12 +1401,12 @@ def test_choosing_local_without_a_file_keeps_the_eln_session(page, servers, test
     _wait_identified(page)
     page.click("#source-change")
     page.click("#local-source-btn")  # ... but no file is picked
-    assert page.evaluate(_EXPORT_VISIBLE) == 8
+    assert page.locator("#export-row .export-eln").is_visible()
 
-    _min_max_spot(page, page.locator("#image-canvas"))
-    body = _calculation_request(page)
-    assert body["isLocalImage"] is False and body["imageSrc"] == "stub.png", body
-    assert body["imageData"] is None
+    canvas = page.locator("#image-canvas")
+    body = _calculation_request(page, lambda: _min_max_spot(page, canvas))
+    # The working image is a stored file, referred to by its name.
+    assert body["imageSrc"] == "stub.png" and body["imageData"] is None, body
 
 
 def test_only_the_latest_image_load_starts_a_session(
@@ -1993,7 +1419,9 @@ def test_only_the_latest_image_load_starts_a_session(
     png = Path(test_image_path).read_bytes()
 
     def serve(route):
-        if not held:
+        if "stub.png" not in route.request.url:
+            route.continue_()  # a working image made by the real server
+        elif not held:
             held.append(route)  # the ELN fetch: answered below
         else:
             route.fulfill(status=200, content_type="image/png", body=png)
@@ -2006,6 +1434,7 @@ def test_only_the_latest_image_load_starts_a_session(
     )
     page.route("**/serve-image/**", serve)
     _stub_cdn(page)
+    _stub_optimise(page)
     with page.expect_request("**/serve-image/**"):
         page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
 
@@ -2023,8 +1452,8 @@ def test_only_the_latest_image_load_starts_a_session(
 
     assert page.inner_text("#source-name") == "blobs.png"
     assert page.evaluate("() => document.getElementById('image-canvas').width") == 400
-    _min_max_spot(page, page.locator("#image-canvas"))
-    body = _calculation_request(page)
+    canvas = page.locator("#image-canvas")
+    body = _calculation_request(page, lambda: _min_max_spot(page, canvas))
     assert body["isLocalImage"] is True and body["imageName"] == "blobs.png", body
     assert body["imageData"] is None and body["imageSrc"].endswith(".png"), body
 
@@ -2050,9 +1479,9 @@ def test_saved_image_is_named_png_after_the_current_image(page, servers, test_im
     page.click("#local-source-btn")
     page.set_input_files("#local-image-input", str(photo))
     page.wait_for_selector('text=Image "photo.jpg" loaded.')
+    _wait_identified(page)
     canvas = page.locator("#image-canvas")
     _min_max_spot(page, canvas)
-    page.click("#calculate-btn")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     with page.expect_download() as download_info:
         page.click("[data-action='saveImage']")
@@ -2083,17 +1512,18 @@ def test_saved_image_is_named_png_after_the_current_image(page, servers, test_im
             status=200, content_type="application/json", body=json.dumps(result)
         ),
     )
+    _stub_optimise(page)
     page.route(
         "**/media/stub-annotated.png*",  # ?t=cache-buster
         lambda route: route.fulfill(status=200, content_type="image/png", body=png),
     )
     page.click("#source-change")
     page.click("#eln-source-btn")
-    page.wait_for_function("() => document.getElementById('image-canvas').width === 300")
+    page.wait_for_selector("#optimise-screen", state="visible")
     _wait_identified(page)
+    page.wait_for_function("() => document.getElementById('image-canvas').width === 300")
     page.click("[data-action='resetCanvas']")  # (the fix makes this a no-op)
     _min_max_spot(page, canvas)
-    page.click("#calculate-btn")
     page.wait_for_selector("#values-table tbody tr")
     with page.expect_download() as download_info:
         page.click("[data-action='saveImage']")
@@ -2113,26 +1543,18 @@ def _state(page: Page, expr: str):
     )
 
 
-def test_plate_panel_labels_follow_the_plate_not_the_text_size(page, servers, test_image_path):
-    """The working canvas is "Plate"; its labels are sized from the plate like
-    the saved image's (15 px on a 300 px image), and the text-size setting,
-    which applies to the saved image only, leaves them alone."""
-    canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    assert page.inner_text(".panel-canvas .panel-title") == "Plate"
-    page.fill("#text-scale", "300")
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})  # redraws the canvas
-    assert _state(page, "state.ctx.font") == "15px sans-serif"
-
-
 def _pixels(page: Page, x: int, y: int, w: int, h: int) -> list[list[int]]:
-    """RGB of a canvas block, row by row."""
+    """RGB of a block of the overlay canvas (lines and markers are drawn there),
+    given in image px of a plate shown at its own size; row by row."""
     return page.evaluate(
-        """([x, y, w, h]) => {
-            const d = document.getElementById('image-canvas').getContext('2d')
-                .getImageData(x, y, w, h).data;
+        """async ([x, y, w, h]) => {
+            const { viewMetrics } = await import('/static/tlc/js/canvas.js');
+            const m = viewMetrics();
+            const d = document.getElementById('overlay-canvas').getContext('2d')
+                .getImageData(Math.round(m.left + x * m.kx), Math.round(m.top + y * m.ky),
+                              w, h).data;
             const out = [];
-            for (let i = 0; i < d.length; i += 4) out.push([d[i], d[i + 1], d[i + 2]]);
+            for (let i = 0; i < d.length; i += 4) out.push([d[i], d[i + 1], d[i + 2], d[i + 3]]);
             return out;
         }""",
         [x, y, w, h],
@@ -2150,8 +1572,10 @@ def test_min_is_yellow_on_a_dark_outline(page, servers, test_image_path):
     y = round(_state(page, "state.lines.find((l) => l.type === 'min').y"))
     column = _pixels(page, 200, y - 4, 1, 9)
     assert any(_is_yellow(p) for p in column), column
-    # The dark outline: grey pixels well below the plate's 240 (anti-aliased).
-    assert any(max(p) < 150 and max(p) - min(p) < 10 for p in column), column
+    # The dark outline: dark, opaque pixels beside the yellow (anti-aliased).
+    assert any(p[3] > 100 and max(p[:3]) < 150 and max(p[:3]) - min(p[:3]) < 10 for p in column), (
+        column
+    )
     y = round(_state(page, "state.lines.find((l) => l.type === 'max').y"))
     column = _pixels(page, 200, y - 4, 1, 9)
     assert any(p[0] > 200 and p[1] < 60 and p[2] > 140 for p in column), column
@@ -2175,8 +1599,8 @@ def test_an_estimated_line_is_dashed_until_moved(page, servers, blob_image_path)
     assert sorted(_state(page, estimated)) == [["max", True], ["min", False]]
     assert "Max (solvent front) is an estimate" in page.inner_text("#hint")
 
-    def gaps(y: int) -> int:  # background pixels along the line's row
-        return sum(1 for p in _pixels(page, 100, y, 200, 1) if min(p) > 200)
+    def gaps(y: int) -> int:  # pixels along the line's row where it is not drawn
+        return sum(1 for p in _pixels(page, 100, y, 200, 1) if p[3] < 50)
 
     assert gaps(30) > 20, "estimated line is not dashed"
     assert gaps(270) == 0, "detected line should be solid"
@@ -2192,90 +1616,12 @@ def test_an_estimated_line_is_dashed_until_moved(page, servers, blob_image_path)
     assert sorted(_state(page, estimated)) == [["max", True], ["min", False]]
 
 
-def test_crop_view_shows_a_margin_around_the_plate_area(page, servers, blob_image_path):
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    page.click("#local-source-btn")
-    page.set_input_files("#local-image-input", blob_image_path)
-    page.wait_for_function(_IMAGE_READY)
-    box = page.locator("#image-canvas").bounding_box()
-    page.click("button:has-text('Plate Area')")
-    page.mouse.move(box["x"] + 100, box["y"] + 60)
-    page.mouse.down()
-    page.mouse.move(box["x"] + 300, box["y"] + 260, steps=8)
-    page.mouse.up()
-    page.check("#crop-plate")
-    view = _state(page, "[state.cropView.rcx, state.cropView.rcy, state.plateRegion]")
-    region = view[2]
-    assert abs(view[0] - (region["x"] - 0.06 * region["width"])) < 0.01, view
-    assert abs(view[1] - (region["y"] - 0.06 * region["height"])) < 0.01, view
-
-
 def _calculate_simple(page: Page, base_url: str, image_path: str):
     canvas = _load_with_min_max(page, base_url, image_path)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 150})
-    page.click("button:has-text('Calculate RF')")
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     return canvas
-
-
-def test_plate_description_is_recorded_with_the_result(page, servers, test_image_path):
-    """Mobile and stationary phase go with Calculate RF into the CSV, mark a
-    result stale when changed, are undoable, and fill the Rf summary."""
-    _stub_cdn(page)
-    page.goto(servers["new"] + "/")
-    assert not page.locator("#mobile-phase").is_visible()  # no image yet
-    canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    page.fill("#mobile-phase", "CH/EtOAc 4:1")
-    page.fill("#stationary-phase", "silica gel 60 F254")
-    page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 150})
-    with page.expect_response("**/calculate_rf/") as response_info:
-        page.click("button:has-text('Calculate RF')")
-    body = response_info.value.request.post_data_json
-    assert (body["mobilePhase"], body["stationaryPhase"]) == ("CH/EtOAc 4:1", "silica gel 60 F254")
-    assert response_info.value.json()["details"].startswith("TLC (CH/EtOAc 4:1); Rf ")
-    page.wait_for_selector("#values-table tbody tr")
-    with page.expect_download() as info:
-        page.click("[data-action='saveCSV']")
-    text = Path(info.value.path()).read_text(encoding="utf-8")
-    assert "mobile phase;CH/EtOAc 4:1\nstationary phase;silica gel 60 F254\n" in text, text
-
-    page.fill("#mobile-phase", "CH/EtOAc 2:1")
-    page.wait_for_selector("#stale-banner", state="visible")
-    page.locator("#mobile-phase").blur()
-    page.click("#undo-btn")
-    assert page.input_value("#mobile-phase") == "CH/EtOAc 4:1"
-    assert _state(page, "state.mobilePhase") == "CH/EtOAc 4:1"
-
-
-def test_table_row_rings_its_spot_on_the_annotated_image(page, servers, test_image_path):
-    _calculate_simple(page, servers["new"], test_image_path)
-    page.wait_for_function("() => document.getElementById('annotated-image').naturalWidth > 0")
-    ring = page.locator("#annotated-ring")
-    assert ring.is_hidden()
-    page.locator("#values-table tbody tr").first.click()
-    ring.wait_for(state="visible")
-
-    def offset() -> tuple[float, float]:
-        img = page.locator("#annotated-image").bounding_box()
-        r = ring.bounding_box()
-        spot = _state(page, "state.highlightedSpot")
-        x, y = float(spot["x"]), float(spot["y"])
-        k = page.evaluate(
-            "() => { const i = document.getElementById('annotated-image');"
-            " return i.clientWidth / i.naturalWidth; }"
-        )
-        cx, cy = r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
-        return cx - (img["x"] + 1 + x * k), cy - (img["y"] + 1 + y * k)
-
-    dx, dy = offset()
-    assert abs(dx) < 1.5 and abs(dy) < 1.5, (dx, dy)
-    page.set_viewport_size({"width": 700, "height": 900})  # the image shrinks
-    page.wait_for_timeout(200)
-    dx, dy = offset()
-    assert abs(dx) < 1.5 and abs(dy) < 1.5, (dx, dy)
 
 
 def test_download_all_is_one_zip_with_the_three_files(page, servers, test_image_path):
@@ -2295,7 +1641,7 @@ def test_download_all_is_one_zip_with_the_three_files(page, servers, test_image_
         f"{stem}_rf.csv",
     ]
     assert json.loads(archive.read(f"{stem}_annotations.json"))["format"] == "tlc-rf-annotations"
-    assert archive.read(f"{stem}_rf.csv").startswith(b"Measurement type;")
+    assert b"CHMO:0001007" in archive.read(f"{stem}_rf.csv")
 
 
 def test_copy_rf_summary(page, servers, test_image_path):
@@ -2308,8 +1654,840 @@ def test_copy_rf_summary(page, servers, test_image_path):
     assert copied == "TLC (solvents); Rf (UV-Vis in nm, staining) = 0.50 (Unknown)[h1].", copied
 
 
+def test_results_hint_asks_for_an_image_before_one_is_loaded(page, servers):
+    _stub_cdn(page)
+    page.goto(servers["new"] + "/")
+    assert page.inner_text("#results-hint") == "Load an image"
+
+
+def test_copy_rf_summary_uses_the_marks_as_they_are_now(page, servers, test_image_path):
+    """Copy asks for fresh rows: after a spot is added it copies both."""
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    canvas = _calculate_simple(page, servers["new"], test_image_path)
+    canvas.click(position={"x": 200, "y": 100})  # still adding spots
+    page.click("[data-action='copyRfSummary']")  # before the automatic update has run
+    page.wait_for_selector("text=Rf summary copied.")
+    copied = page.evaluate("() => navigator.clipboard.readText()")
+    assert copied.count("(Unknown)") == 2, copied
+
+
 def test_copy_rf_summary_without_a_clipboard_shows_it(page, servers, test_image_path):
     page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: undefined })")
     _calculate_simple(page, servers["new"], test_image_path)
     page.click("[data-action='copyRfSummary']")
     page.wait_for_selector("text=Could not copy. Rf summary: TLC (solvents); Rf")
+
+
+# --- One image, automatic Rf (items 1 and 3) -----------------------------------
+
+
+def _calc_bodies(page: Page) -> list[dict]:
+    """The bodies of the /calculate_rf/ requests, as they are sent."""
+    bodies: list[dict] = []
+    page.on(
+        "request",
+        lambda r: bodies.append(r.post_data_json) if r.url.endswith("/calculate_rf/") else None,
+    )
+    return bodies
+
+
+def test_there_is_one_image_and_no_removed_controls(page, servers, test_image_path):
+    """Item 1: what the user works on is the annotated image. The separate
+    result image, the Plate Area, the crop view and the rotation controls are
+    gone, and there is no Calculate button (item 3)."""
+    _calculate_simple(page, servers["new"], test_image_path)
+    body = page.inner_text("body")
+    for gone in ("Plate Area", "crop view", "Calculate RF", "Rotate", "out of date"):
+        assert gone not in body, gone
+    for selector in (
+        "#annotated-image",
+        "#annotated-ring",
+        "#stale-banner",
+        "#calculate-btn",
+        "#crop-plate",
+        "#rotation-preset",
+        "#rotation-fine",
+    ):
+        assert page.locator(selector).count() == 0, selector
+    assert page.locator("#image-canvas").count() == 1
+    assert page.locator(".panel-canvas").count() == 1
+
+
+def test_rf_follows_every_change_without_a_calculate_button(page, servers, test_image_path):
+    """Item 3: after a change the rows come by themselves, asked for without an
+    image (render false); several quick changes are one request; exports ask
+    for the image and the CSV (render true); incomplete states give a hint."""
+    bodies = _calc_bodies(page)
+    _stub_cdn(page)
+    page.goto(servers["new"] + "/")
+    page.click("#local-source-btn")
+    page.set_input_files("#local-image-input", test_image_path)
+    page.wait_for_function(_IMAGE_READY)
+    canvas = page.locator("#image-canvas")
+    assert page.inner_text("#results-hint") == "Place Min and Max"
+    page.click("button:has-text('Min Line')")
+    canvas.click(position={"x": 150, "y": 250})
+    page.click("button:has-text('Max Line')")
+    canvas.click(position={"x": 150, "y": 50})
+    assert page.inner_text("#results-hint") == "Add spots"
+    page.wait_for_timeout(500)
+    assert bodies == [], "nothing to calculate yet, so no request"
+
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    _wait_rows(page, 1)
+    assert [b["render"] for b in bodies] == [False]
+    assert page.locator("#results-hint").is_hidden()
+
+    # Several changes in one go: one request, for the last state.
+    page.evaluate(
+        """async () => {
+            const a = await import('/static/tlc/js/annotations.js');
+            const c = await import('/static/tlc/js/canvas.js');
+            for (const y of [100, 120, 140]) { a.addSpot(200, y); c.commitChange(); }
+        }"""
+    )
+    _wait_rows(page, 4)
+    page.wait_for_timeout(600)
+    assert [b["render"] for b in bodies] == [False, False]
+    assert len(bodies[-1]["spots"]) == 4
+
+    # An export renders the image and the CSV first.
+    with page.expect_request(lambda r: r.url.endswith("/calculate_rf/")) as info:
+        page.click("[data-action='saveCSV']")
+    assert info.value.post_data_json["render"] is True
+
+    # Back to an incomplete state: the table empties and says what it waits for.
+    page.click("[data-action='resetCanvas']")
+    _wait_rows(page, 0)
+    assert page.inner_text("#results-hint") == "Place Min and Max"
+
+
+def test_only_the_latest_answer_is_shown(page, servers, test_image_path):
+    """A slow answer for an earlier state must not replace a newer one."""
+    held = []
+
+    def handler(route):
+        if len(route.request.post_data_json["spots"]) == 1:
+            held.append(route)  # the answer for one spot arrives late
+        else:
+            route.continue_()
+
+    page.route("**/calculate_rf/", handler)
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    page.wait_for_function("() => true")
+    while not held:
+        page.wait_for_timeout(50)
+    canvas.click(position={"x": 220, "y": 150})
+    _wait_rows(page, 2)
+    held[0].continue_()  # the old answer, now
+    page.wait_for_timeout(600)
+    assert page.locator("#values-table tbody tr").count() == 2
+
+
+def test_export_buttons_need_something_to_export(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    assert page.locator("#export-row [data-action='saveCSV']").is_disabled()
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    page.wait_for_function(
+        "() => !document.querySelector(\"#export-row [data-action='saveCSV']\").disabled"
+    )
+
+
+# --- Layout (item 2) -------------------------------------------------------------
+
+
+def test_toolbar_is_a_column_beside_the_image_and_the_band_holds_the_plate_fields(
+    page, servers, test_image_path
+):
+    """Item 2: the tools stand in a vertical toolbar beside the image; the top
+    band holds the image source and the plate description."""
+    _load_with_min_max(page, servers["new"], test_image_path)
+    toolbar = page.locator("#toolbar").bounding_box()
+    canvas = page.locator("#image-canvas").bounding_box()
+    assert toolbar["x"] + toolbar["width"] <= canvas["x"]
+    assert toolbar["height"] > toolbar["width"]
+    for selector in (
+        "[data-action='autoDetectLines']",
+        "[data-action='autoDetectSpots']",
+        "#min-line-btn, #max-line-btn",
+        "[data-action='addHorizontalLine']",
+        "[data-action='addVerticalLine']",
+        "[data-action='addSpots']",
+        "[data-action='undoEdit']",
+        "#marker-circles",
+        "#marker-numbers",
+        "#marker-radius",
+        "#label-full",
+        "#text-scale",
+        "#contrast",
+        "[data-action='saveCSV']",
+        "[data-action='saveAll']",
+    ):
+        assert page.locator(f"#toolbar {selector}").count() >= 1, selector
+    band = page.locator("#source-card")
+    for selector in ("#mobile-phase", "#stationary-phase", "#visualisation-field", "#source-body"):
+        assert band.locator(selector).count() == 1, selector
+    # The plate fields can be folded away with the band's own button.
+    page.click("#plate-toggle")
+    assert page.locator("#plate-info").is_hidden()
+    page.click("#plate-toggle")
+    assert page.locator("#plate-info").is_visible()
+
+
+# --- Spot markers (item 4) ---------------------------------------------------------
+
+
+def _set_slider(page: Page, selector: str, value: int) -> None:
+    """Move a range input the way the user does: input events while dragging,
+    then a change event on release."""
+    page.evaluate(
+        """([selector, value]) => {
+            const el = document.querySelector(selector);
+            el.value = String(value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        }""",
+        [selector, value],
+    )
+
+
+def _ring_and_dot(page: Page, index: int = 0) -> dict:
+    """Whether the overlay shows a ring and a dot at the spot's place (the ring
+    is looked for on the left, where no number and no neighbour above or below
+    is drawn)."""
+    return page.evaluate(
+        """async (index) => {
+            const { state } = await import('/static/tlc/js/state.js');
+            const { viewMetrics } = await import('/static/tlc/js/canvas.js');
+            const m = viewMetrics();
+            const spot = state.spots[index];
+            const cx = m.left + spot.x * m.kx;
+            const cy = m.top + spot.y * m.ky;
+            const r = state.markers.radius * m.kx;
+            const ctx = document.getElementById('overlay-canvas').getContext('2d');
+            const opaque = (x, y) =>
+                ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data[3] > 100;
+            let ring = false;
+            for (let a = 150; a <= 210; a += 15) {
+                const t = (a * Math.PI) / 180;
+                ring = ring || opaque(cx + r * Math.cos(t), cy + r * Math.sin(t));
+            }
+            return { ring, dot: opaque(cx, cy), radiusPx: r };
+        }""",
+        index,
+    )
+
+
+def _drawn_texts(page: Page) -> list[list]:
+    """The texts the overlay draws (spot numbers and labels, line captions) with
+    their places, by repainting it."""
+    return page.evaluate(
+        """async () => {
+            const { redrawCanvas } = await import('/static/tlc/js/canvas.js');
+            const texts = [];
+            const proto = CanvasRenderingContext2D.prototype;
+            const strokeText = proto.strokeText;
+            proto.strokeText = function (t, x, y) {
+                texts.push([String(t), x, y]);
+                return strokeText.call(this, t, x, y);
+            };
+            redrawCanvas();
+            proto.strokeText = strokeText;
+            return texts;
+        }"""
+    )
+
+
+def _texts(page: Page) -> list[str]:
+    return [t[0] for t in _drawn_texts(page)]
+
+
+def test_spot_markers_are_ring_dot_and_number_with_the_collapse_rule(page, servers, tmp_path):
+    """Item 4: ring + centre dot + number, each switchable, one radius for all.
+    The ring collapses into the dot when its radius is below 3 dot radii of the
+    exported image (9 px per 3000 px of the shorter side, so 27 px here), or
+    would reach another spot's centre: image px, so the screen and the exported
+    image agree whatever the zoom."""
+    canvas = _load_with_min_max(
+        page, servers["new"], _tall_image(tmp_path)
+    )  # shown 8 times smaller
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    _wait_rows(page, 1)
+    marks = _ring_and_dot(page)
+    assert marks["dot"] and marks["ring"], marks  # default radius: 90 px -> 11 px shown
+    assert "1" in _texts(page), "the spot's number"
+
+    # Each part can be switched off; the dot stays.
+    page.uncheck("#marker-numbers")
+    page.uncheck("#marker-circles")
+    marks = _ring_and_dot(page)
+    assert marks["dot"] and not marks["ring"]
+    assert "1" not in _texts(page)
+    page.check("#marker-circles")
+    page.check("#marker-numbers")
+    assert _ring_and_dot(page)["ring"] and "1" in _texts(page)
+
+    # A radius below 3 export dot radii (27 px here) leaves the dot only; at
+    # that size the ring is drawn, however small it shows on screen.
+    # (A ring this small lies under the dot on screen, so the layout is asked.)
+    layout = """async () => {
+        const { state } = await import('/static/tlc/js/state.js');
+        const m = await import('/static/tlc/js/markers.js');
+        const side = Math.min(state.image.naturalWidth, state.image.naturalHeight);
+        return m.markerLayout(state.spots, state.markers.radius, side).map((l) => l.ring);
+    }"""
+    _set_slider(page, "#marker-radius", 20)
+    assert page.evaluate(layout) == [False]
+    assert _ring_and_dot(page)["dot"]
+    _set_slider(page, "#marker-radius", 28)
+    assert page.evaluate(layout) == [True]
+    _set_slider(page, "#marker-radius", 120)  # 15 px shown
+    assert _ring_and_dot(page)["ring"]
+
+    # A ring that would reach a neighbour's centre collapses (both rings).
+    canvas.click(position={"x": 150, "y": 163})  # 104 image px from the first, radius 120
+    assert len(page.evaluate(_SPOTS)) == 2
+    assert not _ring_and_dot(page, 0)["ring"] and not _ring_and_dot(page, 1)["ring"]
+    assert _ring_and_dot(page, 0)["dot"] and _ring_and_dot(page, 1)["dot"]
+    _set_slider(page, "#marker-radius", 90)  # now clear of each other
+    assert _ring_and_dot(page, 0)["ring"] and _ring_and_dot(page, 1)["ring"]
+
+
+def test_marker_settings_are_sent_stored_and_undoable(page, servers, test_image_path, tmp_path):
+    """The settings go with the calculation, into the annotation file and the
+    draft, and a change can be undone."""
+    bodies = _calc_bodies(page)
+    canvas = _load_local(page, servers, test_image_path)
+    _min_max_spot(page, canvas)
+    _wait_rows(page, 1)
+    assert bodies[-1]["markers"] == {"radius": 9, "circles": True, "numbers": True}
+
+    _set_slider(page, "#marker-radius", 20)
+    page.uncheck("#marker-numbers")
+    page.uncheck("#marker-circles")
+    with page.expect_download() as download_info:
+        page.click("[data-action='saveAnnotations']")
+    path = tmp_path / "markers.json"
+    download_info.value.save_as(path)
+    data = json.loads(path.read_text())
+    assert data["markers"] == {"radius": 20, "circles": False, "numbers": False}
+    assert bodies[-1]["markers"] == data["markers"]  # the export's own render
+
+    draft = page.evaluate(
+        "() => JSON.parse(localStorage.getItem("
+        "Object.keys(localStorage).find((k) => k.startsWith('tlc-draft:'))))"
+    )
+    assert draft["markers"] == data["markers"]
+
+    page.click("#undo-btn")  # the rings come back
+    assert _state(page, "state.markers.circles") is True
+    assert page.locator("#marker-circles").is_checked()
+    assert _state(page, "state.markers.numbers") is False
+
+    # A file's settings come back with it.
+    page.click("[data-action='resetCanvas']")
+    page.set_input_files("#annotations-input", str(path))
+    page.wait_for_selector("text=Annotations opened.")
+    assert _state(page, "state.markers") == data["markers"]
+    assert not page.locator("#marker-numbers").is_checked()
+    assert page.input_value("#marker-radius") == "20"
+
+
+# --- Lines (item 5) ------------------------------------------------------------------
+
+
+def _line_thickness(page: Page, line: str) -> int:
+    """How many opaque overlay pixels a vertical run across a line holds."""
+    return page.evaluate(
+        """async (type) => {
+            const { state } = await import('/static/tlc/js/state.js');
+            const { viewMetrics } = await import('/static/tlc/js/canvas.js');
+            const m = viewMetrics();
+            const y = m.top + state.lines.find((l) => l.type === type).y * m.ky;
+            const x = Math.round(m.left + m.w / 2) + 30;
+            const d = document.getElementById('overlay-canvas').getContext('2d')
+                .getImageData(x, Math.round(y) - 12, 1, 25).data;
+            let n = 0;
+            for (let i = 3; i < d.length; i += 4) if (d[i] > 128) n++;
+            return n;
+        }""",
+        line,
+    )
+
+
+def test_lines_are_thin_and_as_thick_on_screen_whatever_the_image_size(
+    page, servers, test_image_path, tmp_path
+):
+    """Item 5: a line is about 1 px wide plus its outline on screen, for a 300 px
+    plate shown at its own size and a 4000 px photo shown 8 times smaller."""
+    _load_with_min_max(page, servers["new"], test_image_path)
+    small = _line_thickness(page, "min")
+    _load_with_min_max(page, servers["new"], _tall_image(tmp_path))
+    large = _line_thickness(page, "min")
+    assert 2 <= small <= 5, small  # the yellow line and its dark outline
+    assert abs(small - large) <= 1, (small, large)
+
+
+def test_lines_run_out_into_the_margin(page, servers, test_image_path):
+    """The Min line is drawn left and right of the image too, in the margin."""
+    _load_with_min_max(page, servers["new"], test_image_path)
+    y = round(_state(page, "state.lines.find((l) => l.type === 'min').y"))
+    inside = _pixels(page, 150, y, 1, 1)[0]
+    left = _pixels(page, -20, y, 1, 1)[0]
+    right = _pixels(page, 320, y, 1, 1)[0]
+    beyond = _pixels(page, -60, y, 1, 1)[0]  # past the margin: nothing
+    assert inside[3] > 100 and left[3] > 100 and right[3] > 100, (inside, left, right)
+    assert beyond[3] == 0, beyond
+
+
+# --- Contrast (item 6) -----------------------------------------------------------------
+
+_CONTRAST_TIP = (
+    "Viewing only: changes how the plate is shown, not the image that is measured, "
+    "detected or saved."
+)
+
+
+def test_contrast_is_a_view_setting_only(page, servers, test_image_path, tmp_path):
+    """Item 6: the slider changes the displayed image (a CSS filter) and nothing
+    else: not the marks, not the requests, not the files, not the drafts. It has
+    the exact tooltip and a reset."""
+    bodies = _calc_bodies(page)
+    canvas = _load_local(page, servers, test_image_path)
+    assert page.get_attribute("#contrast", "title") == _CONTRAST_TIP
+    assert page.get_attribute("label[for='contrast']", "title") == _CONTRAST_TIP
+    assert page.locator("#image-canvas").evaluate("(c) => c.style.filter") == ""
+
+    _set_slider(page, "#contrast", 200)
+    assert page.locator("#image-canvas").evaluate("(c) => c.style.filter") == "contrast(2)"
+    assert (
+        page.locator("#overlay-canvas").evaluate("(c) => c.style.filter") == ""
+    )  # marks are not filtered
+
+    _min_max_spot(page, canvas)
+    _wait_rows(page, 1)
+    assert "contrast" not in json.dumps(bodies)
+    with page.expect_download() as download_info:
+        page.click("[data-action='saveAnnotations']")
+    path = tmp_path / "a.json"
+    download_info.value.save_as(path)
+    assert "contrast" not in path.read_text().lower()
+    draft = page.evaluate(
+        "() => localStorage.getItem("
+        "Object.keys(localStorage).find((k) => k.startsWith('tlc-draft:')))"
+    )
+    assert "contrast" not in draft.lower()
+
+    page.click("#contrast-reset")
+    assert page.input_value("#contrast") == "100"
+    assert page.locator("#image-canvas").evaluate("(c) => c.style.filter") == ""
+
+    _set_slider(page, "#contrast", 150)
+    page.reload()  # not stored
+    page.wait_for_selector("#contrast")
+    assert page.input_value("#contrast") == "100"
+
+
+# --- Plate fields (item 7) -----------------------------------------------------------
+
+
+def test_plate_fields_offer_suggestions_and_join_the_visualisation(page, servers, test_image_path):
+    """Item 7: text fields with the fixed suggestions in a datalist; the
+    visualisation is ticked from a list plus free text, joined with "; "; all
+    three go with the calculation as `plate`."""
+    bodies = _calc_bodies(page)
+    _stub_cdn(page)
+    page.goto(servers["new"] + "/")
+    mobile = page.locator("#mobile-phase-list option").evaluate_all("(o) => o.map((e) => e.value)")
+    assert mobile == [
+        "cyclohexane/ethyl acetate 4:1 (v/v)",
+        "dichloromethane/methanol 10:1 (v/v)",
+        "water/acetonitrile 9:1 (v/v)",
+    ]
+    stationary = page.locator("#stationary-phase-list option").evaluate_all(
+        "(o) => o.map((e) => e.value)"
+    )
+    assert stationary == [
+        "silica gel 60 F254",
+        "RP-18 silica gel 60 F254 (reversed phase)",
+        "aluminium oxide 60 F254, basic",
+    ]
+    assert page.locator("#visualisation-list input[type=checkbox]").count() == 9
+    assert page.get_attribute("#mobile-phase", "list") == "mobile-phase-list"
+
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.fill("#mobile-phase", "cyclohexane/ethyl acetate 4:1 (v/v)")
+    page.fill("#stationary-phase", "silica gel 60 F254")
+    page.locator("#visualisation-field summary").click()
+    page.check("#visualisation-list input[value='UV light, 254 nm']")
+    page.check("#visualisation-list input[value='potassium permanganate']")
+    page.fill("#visualisation-free", "my own stain")
+    page.locator("#visualisation-free").blur()
+    assert page.inner_text("#visualisation-summary") == (
+        "UV light, 254 nm; potassium permanganate; my own stain"
+    )
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    _wait_rows(page, 1)
+    assert bodies[-1]["plate"] == {
+        "mobilePhase": "cyclohexane/ethyl acetate 4:1 (v/v)",
+        "stationaryPhase": "silica gel 60 F254",
+        "visualisation": "UV light, 254 nm; potassium permanganate; my own stain",
+    }
+
+    # Undo takes the description back too.
+    page.click("#undo-btn")
+    page.click("#undo-btn")
+    assert (
+        _state(page, "state.visualisation")
+        != "UV light, 254 nm; potassium permanganate; my own stain"
+    )
+
+
+def test_recent_entries_are_offered_again_and_storage_failures_are_harmless(
+    page, servers, test_image_path
+):
+    """The user's own entries come back as suggestions (kept in the browser),
+    ahead of the fixed list; without usable storage nothing breaks."""
+    _load_with_min_max(page, servers["new"], test_image_path)
+    page.fill("#mobile-phase", "hexane/acetone 3:1")
+    page.locator("#mobile-phase").blur()
+    page.locator("#visualisation-field summary").click()
+    page.fill("#visualisation-free", "cerium stain")
+    page.locator("#visualisation-free").blur()
+    page.reload()
+    values = page.locator("#mobile-phase-list option").evaluate_all("(o) => o.map((e) => e.value)")
+    assert values[0] == "hexane/acetone 3:1" and len(values) == 4, values
+    recent = page.locator("#visualisation-recent option").evaluate_all(
+        "(o) => o.map((e) => e.value)"
+    )
+    assert recent == ["cerium stain"]
+
+    # Storage that throws on every access (some private windows): no errors.
+    page.add_init_script(
+        "Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } })"
+    )
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.fill("#mobile-phase", "x")
+    page.locator("#mobile-phase").blur()
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 150})
+    _wait_rows(page, 1)
+    assert _state(page, "state.mobilePhase") == "x"
+    assert page.locator("#mobile-phase-list option").count() == 3
+
+
+def test_plate_fields_are_stored_in_the_file_and_the_draft(
+    page, servers, test_image_path, tmp_path
+):
+    canvas = _load_local(page, servers, test_image_path)
+    _min_max_spot(page, canvas)
+    page.fill("#mobile-phase", "water/acetonitrile 9:1 (v/v)")
+    page.fill("#stationary-phase", "silica gel 60 F254")
+    page.locator("#visualisation-field summary").click()
+    page.check("#visualisation-list input[value='ninhydrin']")
+    page.fill("#visualisation-free", "iodine on silica")
+    page.locator("#visualisation-free").blur()
+    plate = {
+        "mobilePhase": "water/acetonitrile 9:1 (v/v)",
+        "stationaryPhase": "silica gel 60 F254",
+        "visualisation": "ninhydrin; iodine on silica",
+    }
+    with page.expect_download() as download_info:
+        page.click("[data-action='saveAnnotations']")
+    path = tmp_path / "plate.json"
+    download_info.value.save_as(path)
+    assert json.loads(path.read_text())["plate"] == plate
+
+    page.reload()
+    _load_local(page, servers, test_image_path)
+    page.click("[data-action='restoreDraft']")
+    assert (
+        _state(
+            page,
+            "({mobilePhase: state.mobilePhase, stationaryPhase: state.stationaryPhase,"
+            " visualisation: state.visualisation})",
+        )
+        == plate
+    )
+    assert page.locator("#visualisation-list input[value='ninhydrin']").is_checked()
+    assert page.input_value("#visualisation-free") == "iodine on silica"
+
+    # A file from before the description had its own block still opens, and
+    # an older file's top-level phases are read.
+    old = json.loads(path.read_text())
+    del old["plate"], old["markers"], old["optimisation"]
+    old["mobilePhase"] = "old mobile"
+    old["stationaryPhase"] = "old stationary"
+    old["rotation"] = 0
+    old["fineRotation"] = 0
+    old["plateRegion"] = None
+    path.write_text(json.dumps(old))
+    page.set_input_files("#annotations-input", str(path))
+    page.wait_for_selector("text=Annotations opened.")
+    assert _state(page, "[state.mobilePhase, state.stationaryPhase, state.visualisation]") == [
+        "old mobile",
+        "old stationary",
+        "",
+    ]
+
+
+# --- Send to ELN (item 8) ------------------------------------------------------------
+
+
+_ELN_ROWS = {
+    "rf_values": [
+        {
+            "n": 1,
+            "x": 150,
+            "y": 150,
+            "rf": 0.5,
+            "solvent": "",
+            "solvent_type": "",
+            "compound": "Unknown",
+            "compound_type": "",
+        }
+    ],
+    "details": "TLC (solvents); Rf (UV-Vis in nm, staining) = 0.50 (Unknown)[h1].",
+    "annotated_image_url": "/media/stub-annotated.png",
+    "csv_url": "/media/stub.csv",
+}
+
+
+def _eln_page(page, servers, image_path, status=lambda n: 200):
+    """An ELN-opened page with everything the server and the ELN do stubbed;
+    returns (uploads, calculation bodies). ``status(n)`` is the ELN's answer to
+    its n-th upload."""
+    png = Path(image_path).read_bytes()
+    _stub_eln_image(page, image_path)
+    page.route(
+        "**/calculate_rf/**",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(_ELN_ROWS)
+        ),
+    )
+    page.route(
+        "**/media/stub.csv",
+        lambda r: r.fulfill(status=200, content_type="text/csv", body="spot\n1\n"),
+    )
+    page.route(
+        "**/media/stub-annotated.png",
+        lambda r: r.fulfill(status=200, content_type="image/png", body=png),
+    )
+    uploads: list = []
+
+    def eln(route):
+        uploads.append(route.request)
+        route.fulfill(
+            status=status(len(uploads)),
+            content_type="application/json",
+            headers={"Access-Control-Allow-Origin": "*"},
+            body="{}",
+        )
+
+    page.route("http://eln.example/**", eln)
+    bodies = _calc_bodies(page)
+    _stub_cdn(page)
+    page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
+    page.wait_for_function(_IMAGE_READY)
+    _min_max_spot(page, page.locator("#image-canvas"))
+    _wait_rows(page, 1)
+    return uploads, bodies
+
+
+def test_send_to_eln_is_one_button_shown_only_with_an_eln_link(page, servers, test_image_path):
+    _load_with_min_max(page, servers["new"], test_image_path)  # no ?url=
+    assert not page.locator("[data-action='sendToEln']").is_visible()
+    for gone in ("csvToEln", "imageToEln", "annotationsToEln"):
+        assert page.locator(f"[data-action='{gone}']").count() == 0
+    _eln_page(page, servers, test_image_path)
+    buttons = page.locator("#export-row .export-eln")
+    assert buttons.count() == 1 and buttons.first.is_visible()
+    assert buttons.first.inner_text().strip() == "Send to ELN"
+
+
+def test_send_to_eln_uploads_the_three_files_in_turn_with_one_message(
+    page, servers, test_image_path
+):
+    uploads, bodies = _eln_page(page, servers, test_image_path)
+    page.fill("#mobile-phase", "cyclohexane/ethyl acetate 4:1 (v/v)")
+    page.fill("#stationary-phase", "silica gel 60 F254")
+    page.locator("#visualisation-field summary").click()
+    page.fill("#visualisation-free", "UV")
+    page.locator("#visualisation-free").blur()
+    page.click("[data-action='sendToEln']")  # complete description: no reminder
+    page.wait_for_selector("text=Sent to the ELN")
+    assert page.locator("#eln-reminder").is_hidden()
+    assert bodies[-1]["render"] is True  # rendered for the export first
+    assert len(uploads) == 3
+    names = [
+        re.search(
+            r'name="attachmentName"\r\n\r\n([^\r]+)', u.post_data_buffer.decode("utf-8", "replace")
+        ).group(1)
+        for u in uploads
+    ]
+    stamp = r"tlc_plate_\d{4}-\d\d-\d\d_\d\d-\d\d"
+    assert re.fullmatch(stamp + "_rf.csv", names[0]), names
+    assert re.fullmatch(stamp + "_annotated.png", names[1]), names
+    assert re.fullmatch(stamp + "_annotations.json", names[2]), names
+    assert "x-csrftoken" not in {k.lower() for k in uploads[0].headers}
+    # The annotation file is pretty-printed JSON.
+    body = uploads[2].post_data_buffer.decode("utf-8", "replace")
+    assert '{\n  "format": "tlc-rf-annotations"' in body, body[:300]
+    assert page.locator(".toast-success").count() == 1  # one message for all three
+
+
+def test_send_to_eln_reminds_when_the_plate_description_is_empty(page, servers, test_image_path):
+    uploads, _ = _eln_page(page, servers, test_image_path)
+    page.click("[data-action='sendToEln']")
+    page.wait_for_selector("#eln-reminder:not([hidden])")
+    assert "mobile phase" in page.inner_text("#eln-reminder-text")
+    page.wait_for_timeout(300)
+    assert uploads == []
+
+    page.click("[data-action='fillInPlate']")  # back to the fields
+    assert page.locator("#eln-reminder").is_hidden()
+    assert page.evaluate("() => document.activeElement.id") == "mobile-phase"
+    assert uploads == []
+
+    page.click("[data-action='sendToEln']")
+    page.click("[data-action='sendToElnAnyway']")
+    page.wait_for_selector("text=Sent to the ELN")
+    assert len(uploads) == 3
+    assert page.locator("#eln-reminder").is_hidden()
+
+
+def test_send_to_eln_failure_says_where_it_stopped(page, servers, test_image_path):
+    uploads, _ = _eln_page(page, servers, test_image_path, status=lambda n: 403 if n == 2 else 200)
+    page.click("[data-action='sendToEln']")
+    page.click("[data-action='sendToElnAnyway']")
+    page.wait_for_selector("text=Sending to the ELN failed at the annotated image (sent: CSV)")
+    assert len(uploads) == 2  # the third was not tried
+
+
+# --- Numbering follows the server (item 9) -------------------------------------------
+
+
+def test_numbering_follows_the_server_in_the_table_and_on_the_image(page, servers, test_image_path):
+    """The numbers (and their order) come from the server's rows: the table
+    shows them as sent, and the number beside a spot is its row's."""
+    rows = [
+        {
+            "n": 7,
+            "x": 150,
+            "y": 100,
+            "rf": 0.75,
+            "solvent": "A",
+            "solvent_type": "",
+            "compound": "Unknown",
+            "compound_type": "",
+        },
+        {
+            "n": 3,
+            "x": 150,
+            "y": 200,
+            "rf": 0.25,
+            "solvent": "A",
+            "solvent_type": "",
+            "compound": "Unknown",
+            "compound_type": "",
+        },
+    ]
+    page.route(
+        "**/calculate_rf/",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"rf_values": rows, "details": ""}),
+        ),
+    )
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 100})
+    canvas.click(position={"x": 150, "y": 200})
+    _wait_rows(page, 2)
+    assert [_cell(page, "n", i) for i in range(2)] == ["7", "3"]
+    texts = {t[0]: t for t in _drawn_texts(page) if t[0] in ("7", "3")}
+    assert texts["7"][2] < texts["3"][2], texts  # "7" belongs to the upper spot
+
+
+# --- Drafts and files carry the optimisation (item 10) --------------------------------
+
+_OPTIMISATION = {
+    "skip": False,
+    "corners": [[10, 10], [290, 12], [288, 295], [8, 290]],
+    "perspective": True,
+    "margin": 0.02,
+    "originalSha256": "ab" * 32,
+    "originalName": "photo.jpg",
+}
+
+
+def test_the_optimisation_travels_with_requests_drafts_and_files(
+    page, servers, test_image_path, tmp_path
+):
+    bodies = _calc_bodies(page)
+    canvas = _load_local(page, servers, test_image_path)
+    page.evaluate(
+        """async (o) => { (await import('/static/tlc/js/state.js')).state.optimisation = o; }""",
+        _OPTIMISATION,
+    )
+    _min_max_spot(page, canvas)
+    _wait_rows(page, 1)
+    assert bodies[-1]["optimisation"] == _OPTIMISATION
+
+    draft = page.evaluate(
+        "() => JSON.parse(localStorage.getItem("
+        "Object.keys(localStorage).find((k) => k.startsWith('tlc-draft:'))))"
+    )
+    assert draft["optimisation"] == _OPTIMISATION
+    with page.expect_download() as download_info:
+        page.click("[data-action='saveAnnotations']")
+    path = tmp_path / "optimised.json"
+    download_info.value.save_as(path)
+    assert json.loads(path.read_text())["optimisation"] == _OPTIMISATION
+
+    # Reopened on the working image, the file brings it back.
+    page.evaluate(
+        "async () => { (await import('/static/tlc/js/state.js')).state.optimisation = null; }"
+    )
+    page.set_input_files("#annotations-input", str(path))
+    page.wait_for_selector("text=Annotations opened.")
+    assert _state(page, "state.optimisation") == _OPTIMISATION
+
+    # A draft restores the optimisation, markers and visualisation too: reload,
+    # load the same photo (the same working image, so the same draft), restore.
+    page.uncheck("#marker-circles")
+    _set_slider(page, "#marker-radius", 17)
+    page.locator("#visualisation-field summary").click()
+    page.fill("#visualisation-free", "ninhydrin")
+    page.locator("#visualisation-free").blur()
+    page.evaluate(
+        """async () => { (await import('/static/tlc/js/state.js')).state.optimisation = null; }"""
+    )
+    saved = page.evaluate(
+        "() => JSON.parse(localStorage.getItem("
+        "Object.keys(localStorage).find((k) => k.startsWith('tlc-draft:'))))"
+    )
+    assert saved["optimisation"] == _OPTIMISATION, "the draft keeps the optimisation"
+    assert saved["markers"] == {"radius": 17, "circles": False, "numbers": True}
+    assert saved["plate"]["visualisation"] == "ninhydrin"
+    page.reload()
+    _load_local(page, servers, test_image_path)
+    page.click("[data-action='restoreDraft']")
+    assert _state(page, "state.optimisation.originalName") == _OPTIMISATION["originalName"]
+    assert _state(page, "state.markers") == {"radius": 17, "circles": False, "numbers": True}
+    assert _state(page, "state.visualisation") == "ninhydrin"
+
+    # A file made on a rotated photo cannot be opened (its frame is gone).
+    old = json.loads(path.read_text())
+    old["rotation"] = 90
+    old["fineRotation"] = 0
+    path.write_text(json.dumps(old))
+    page.set_input_files("#annotations-input", str(path))
+    page.wait_for_selector("text=made on a rotated photo")

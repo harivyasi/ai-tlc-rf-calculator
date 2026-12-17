@@ -48,9 +48,9 @@ function hasAnnotations() {
     return (
         state.lines.length > 0 ||
         state.spots.length > 0 ||
-        !!state.plateRegion ||
         !!state.mobilePhase ||
-        !!state.stationaryPhase
+        !!state.stationaryPhase ||
+        !!state.visualisation
     );
 }
 

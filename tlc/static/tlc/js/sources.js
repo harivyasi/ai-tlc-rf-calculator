@@ -7,17 +7,10 @@
 
 import { elnUrl, state } from "./state.js";
 import { getCookie, notify } from "./ui-kit.js";
-import {
-    clearResultsStale,
-    collapseImageSource,
-    refreshUI,
-    syncPlateInfo,
-    updateAnnotatedHeading,
-    updateExportButtons,
-} from "./ui.js";
-import { applyCrop, fitAndDraw, syncRotationControls } from "./canvas.js";
-import { resetHistory } from "./history.js";
+import { collapseImageSource, refreshUI, updateExportButtons } from "./ui.js";
+import { resetForNewImage } from "./canvas.js";
 import { beginImage, identifyImage } from "./annotations-io.js";
+import { showOptimisation } from "./optimise.js";
 
 export function triggerFileInput() {
     document.getElementById("local-image-input").click();
@@ -81,38 +74,25 @@ function uploadLocalImage(file) {
 // so an earlier pick that decodes later (and its upload) is dropped.
 let latestLoad = 0;
 
-// Switch to a newly decoded image and start a clean session on it: identity,
-// rotation, marks, results and undo history all belong to the image before.
+// Switch to the working image and start a clean session on it: identity,
+// marks, results and undo history all belong to the image before.
 // Called only once the image has decoded, so a failed load changes nothing.
-function startImageSession(image, { name, label, isLocal, upload, bytes }) {
+// `image` is the working image (see optimise.js); `optimisation` says how it
+// was made from the photo. `keepPlate` keeps the plate description when the
+// same photo is optimised again.
+export function startImageSession(
+    image,
+    { name, label, isLocal, upload, bytes, optimisation, keepPlate = false },
+) {
     const token = beginImage(name);
-    state.image = image;
     state.isLocalImage = isLocal;
     state.localImageUpload = upload;
-    state.rotation = 0;
-    state.fineRotation = 0;
-    syncRotationControls();
-    state.lines = [];
-    state.spots = [];
-    state.plateRegion = null;
-    state.highlightedSpot = null;
-    // Another photo may be another plate: its description starts empty (a
-    // draft or annotation file brings it back).
-    state.mobilePhase = "";
-    state.stationaryPhase = "";
-    syncPlateInfo();
-    document.querySelectorAll(".delete-icon").forEach((el) => el.remove());
-    const tbody = document.querySelector("#values-table tbody");
-    if (tbody) tbody.innerHTML = "";
-    state.hasResults = false;
-    state.csvUrl = null;
-    clearResultsStale();
-    fitAndDraw(image);
-    resetHistory(); // fresh image = undo baseline
-    updateAnnotatedHeading("editing");
+    // Marks, rows, markers, contrast and undo history all belong to the image
+    // before (canvas.js).
+    resetForNewImage(image, { keepPlate });
+    state.optimisation = optimisation || null;
     updateExportButtons();
     collapseImageSource(label);
-    applyCrop(); // no region yet -> ensure crop view is reset
     refreshUI();
     identifyImage(bytes, token); // then offer a saved draft, if any
 }
@@ -120,11 +100,11 @@ function startImageSession(image, { name, label, isLocal, upload, bytes }) {
 function loadLocalImage(dataURL, fileName, file, load) {
     // Start the upload while the image is decoded; it is kept only if it decodes.
     const upload = file ? uploadLocalImage(file) : Promise.resolve(null);
-    const bytes = file ? file.arrayBuffer() : null;
     const image = new Image();
     image.onload = () => {
         if (load !== latestLoad) return; // superseded by a later pick
-        startImageSession(image, { name: fileName, label: fileName, isLocal: true, upload, bytes });
+        collapseImageSource(fileName);
+        showOptimisation({ image, name: fileName, label: fileName, isLocal: true, upload });
         notify('Image "' + fileName + '" loaded.', "success");
     };
     image.onerror = () => notify("Failed to load image. Please try again.", "error");
@@ -144,17 +124,11 @@ function loadELNImage() {
             const src = "/serve-image/?file_path=" + encodeURIComponent(data.imagePath);
             fetch(src).then((response) => {
                 if (response.ok) {
-                    const bytes = response.arrayBuffer();
                     const image = new Image();
                     image.onload = () => {
                         if (load !== latestLoad) return; // superseded by a later pick
-                        startImageSession(image, {
-                            name: "",
-                            label: "ELN image",
-                            isLocal: false,
-                            upload: null,
-                            bytes,
-                        });
+                        collapseImageSource("ELN image");
+                        showOptimisation({ image, name: "", label: "ELN image", isLocal: false, upload: null });
                     };
                     image.onerror = () => notify("Error loading ELN image.", "error");
                     image.src = src;

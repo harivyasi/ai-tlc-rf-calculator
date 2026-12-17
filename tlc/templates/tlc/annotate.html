@@ -7,6 +7,7 @@
     <title>TLC RF Calculator</title>
     <link rel="icon" type="image/svg+xml" href="{% static 'tlc/favicon.svg' %}">
     <link rel="stylesheet" href="{% static 'tlc/app.css' %}">
+    <link rel="stylesheet" href="{% static 'tlc/optimise.css' %}">
 </head>
 <body data-max-image-mb="{{ max_image_mb }}" data-app-version="{{ version }}">
 
@@ -21,8 +22,6 @@
             <symbol id="i-hline" viewBox="0 0 24 24"><path d="M3 12h18"/></symbol>
             <symbol id="i-vline" viewBox="0 0 24 24"><path d="M12 3v18"/></symbol>
             <symbol id="i-wand" viewBox="0 0 24 24"><path d="M15 4V2M15 10V8M8.5 8.5 7 7M20.5 8.5 22 7M4 20l10-10M18 12l3 3"/></symbol>
-            <symbol id="i-region" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/></symbol>
-            <symbol id="i-calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h2M12 10h2M16 10h0M8 14h2M12 14h2M8 18h6"/></symbol>
             <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
             <symbol id="i-rotate-cw" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></symbol>
             <symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
@@ -57,38 +56,21 @@
     </div>
 
     <div class="content-wrapper">
-        <!-- Image source (collapses once an image is loaded) -->
-        <div class="lab-card source-card" id="source-card">
+        <!-- Top band: the image source and what the plate was run in -->
+        <div class="lab-card source-card top-band" id="source-card">
             <div id="source-summary" class="source-summary">
                 <span class="source-summary-text"><strong>Image:</strong> <span id="source-name">none</span></span>
                 <span class="source-summary-actions">
-                    <span class="rotation" title="Turn the photo before annotating: a quarter turn, then fine-tune until the baseline is level.">
-                        <label for="rotation-preset" class="rotation-label">Rotate</label>
-                        <select id="rotation-preset" class="rotation-control" disabled>
-                            <option value="0">0°</option>
-                            <option value="90">90°</option>
-                            <option value="180">180°</option>
-                            <option value="270">270°</option>
-                        </select>
-                        <button type="button" class="lab-btn btn-lab-outline rotation-control rotation-nudge"
-                                data-action="nudgeRotation" data-arg="-0.5"
-                                title="Fine-tune 0.5° anticlockwise" aria-label="Fine-tune 0.5 degrees anticlockwise" disabled>
-                            <svg class="icon"><use href="#i-rotate-ccw"/></svg>
-                        </button>
-                        <input id="rotation-fine" class="rotation-control" type="number" inputmode="decimal"
-                               min="-45" max="45" step="0.1" value="0.0"
-                               aria-label="Fine-tune, degrees clockwise" disabled><span class="rotation-unit">°</span>
-                        <button type="button" class="lab-btn btn-lab-outline rotation-control rotation-nudge"
-                                data-action="nudgeRotation" data-arg="0.5"
-                                title="Fine-tune 0.5° clockwise" aria-label="Fine-tune 0.5 degrees clockwise" disabled>
-                            <svg class="icon"><use href="#i-rotate-cw"/></svg>
-                        </button>
-                    </span>
                     <button type="button" class="source-summary-change" data-action="openAnnotations"
                             title="Open an annotation file (JSON) saved for this image.">
                         <svg class="icon"><use href="#i-folder"/></svg> Open annotations
                     </button>
                     <input type="file" id="annotations-input" accept=".json,application/json" hidden>
+                    <button type="button" id="plate-toggle" class="source-summary-change"
+                            data-action="togglePlateDetails" aria-expanded="true"
+                            title="Show or hide the plate description (mobile phase, stationary phase, visualisation).">
+                        <svg class="icon"><use href="#i-chevron"/></svg> Plate details
+                    </button>
                     <button type="button" id="source-change" class="source-summary-change"
                             data-action="toggleImageSource" aria-expanded="false"
                             title="Re-open the image source panel to load a different image.">
@@ -96,16 +78,26 @@
                     </button>
                 </span>
             </div>
-            <!-- What the plate was run in: recorded with the result (shown with the summary) -->
+            <!-- What the plate was run in: optional, recorded with the result -->
             <div id="plate-info" class="plate-info">
-                <label class="plate-field" title="The solvent mixture the plate was developed in. Recorded in the CSV and the annotation file; it also fills the solvent in the Rf summary.">
+                <label class="plate-field" title="The solvent mixture the plate was developed in. Pick a suggestion or type your own. Recorded in the CSV and the annotation file; it also fills the solvent in the Rf summary.">
                     <span>Mobile phase</span>
-                    <input type="text" id="mobile-phase" maxlength="100" placeholder="e.g. CH/EtOAc 4:1" autocomplete="off">
+                    <input type="text" id="mobile-phase" list="mobile-phase-list" maxlength="100" placeholder="e.g. cyclohexane/ethyl acetate 4:1" autocomplete="off">
+                    <datalist id="mobile-phase-list"></datalist>
                 </label>
-                <label class="plate-field" title="The plate material. Recorded in the CSV and the annotation file.">
+                <label class="plate-field" title="The plate material. Pick a suggestion or type your own. Recorded in the CSV and the annotation file.">
                     <span>Stationary phase</span>
-                    <input type="text" id="stationary-phase" maxlength="100" placeholder="e.g. silica gel 60 F254" autocomplete="off">
+                    <input type="text" id="stationary-phase" list="stationary-phase-list" maxlength="100" placeholder="e.g. silica gel 60 F254" autocomplete="off">
+                    <datalist id="stationary-phase-list"></datalist>
                 </label>
+                <details class="plate-field vis-field" id="visualisation-field">
+                    <summary title="How the spots were made visible: tick the methods used, and add your own. Recorded in the CSV and the annotation file; it also fills the visualisation in the Rf summary.">
+                        <span>Visualisation</span>: <span id="visualisation-summary" class="vis-summary">none</span>
+                    </summary>
+                    <div id="visualisation-list" class="vis-list"></div>
+                    <input type="text" id="visualisation-free" list="visualisation-recent" maxlength="100" placeholder="Other, e.g. cerium molybdate stain" aria-label="Other visualisation" autocomplete="off">
+                    <datalist id="visualisation-recent"></datalist>
+                </details>
             </div>
             <div id="source-body" class="source-body">
                 <div class="card-header"><h2 class="card-title">Image source</h2></div>
@@ -137,78 +129,10 @@
             </div>
         </div>
 
-        <!-- Annotation toolbar -->
-        <div class="toolbar" id="toolbar" role="toolbar" aria-label="Annotation tools">
-            <div class="tool-group">
-                <span class="tool-label">Bounds</span>
-                <button class="lab-btn btn-lab-secondary" data-action="selectPlateArea" title="Optional: draw a box around the plate. Suggest Lines and Suggest Spots then search only inside it, and lines and spots stay within it. Recommended for photos with a lot of background. It does not place the reference lines.">
-                    <svg class="icon"><use href="#i-region"/></svg> <span class="lbl-full">Plate Area</span><span class="lbl-short">Plate</span>
-                </button>
-                <label class="check-row" title="Zoom the work area to the plate box, with a small margin around it. View only — the saved image keeps its full dimensions.">
-                    <input type="checkbox" id="crop-plate"> <span class="lbl-full">crop view</span><span class="lbl-short">crop</span>
-                </label>
-                <span class="tool-divider" aria-hidden="true"></span>
-                <button class="lab-btn btn-lab-outline" id="min-line-btn" data-action="addMinLine" title="Mark the baseline / origin — the line where the samples were spotted.">
-                    <svg class="icon"><use href="#i-hline"/></svg> Min Line
-                </button>
-                <button class="lab-btn btn-lab-outline" id="max-line-btn" data-action="addMaxLine" title="Mark the solvent front — how far the mobile phase travelled.">
-                    <svg class="icon"><use href="#i-hline"/></svg> Max Line
-                </button>
-                <button class="lab-btn btn-lab-secondary" data-action="autoDetectLines" id="detect-lines-btn" title="Suggest the Min (baseline) and Max (solvent front) lines with the trained model TLC-LineDet. A suggestion, not a measurement: check both and drag them into place. If only one line is found, the other is an estimate, drawn dashed until you move it." disabled>
-                    <svg class="icon"><use href="#i-wand"/></svg> Suggest Lines
-                </button>
-            </div>
-            <span class="toolbar-break" aria-hidden="true"></span>
-            <div class="tool-group">
-                <span class="tool-label">Annotate</span>
-                <button class="lab-btn btn-lab-secondary" data-action="autoDetectSpots" id="detect-spots-btn" title="Suggest candidate spots with the trained model TLC-SpotDet, searching only between the Min and Max lines. It can miss faint or touching spots: review the suggestions and add any it missed." disabled>
-                    <svg class="icon"><use href="#i-wand"/></svg> Suggest Spots
-                </button>
-                <button class="lab-btn btn-lab-primary" data-action="addSpots" title="Click on the plate to place spots. Double-click (double-tap on touch) a spot to delete it.">
-                    <svg class="icon"><use href="#i-target"/></svg> <span class="lbl-full">Add Spots</span><span class="lbl-short">Spots</span>
-                </button>
-                <span class="tool-divider" aria-hidden="true"></span>
-                <button class="lab-btn btn-lab-outline" data-action="addHorizontalLine" title="Add a horizontal label line to name a zone or compound.">
-                    <svg class="icon"><use href="#i-hline"/></svg> H-Line
-                </button>
-                <button class="lab-btn btn-lab-outline" data-action="addVerticalLine" title="Add a vertical label line to name a lane.">
-                    <svg class="icon"><use href="#i-vline"/></svg> V-Line
-                </button>
-            </div>
-            <span class="toolbar-break" aria-hidden="true"></span>
-            <div class="tool-group">
-                <span class="tool-label">Labels</span>
-                <label class="num-row" for="text-scale" title="Text size on the saved image, 10–500% of the size computed from the plate's resolution. The annotated image is redrawn; no recalculation needed.">
-                    <span class="lbl-full">text size</span><span class="lbl-short">size</span>
-                    <input type="number" id="text-scale" min="10" max="500" step="10" value="100" inputmode="numeric" aria-label="Annotation text size (percent)">
-                    <span aria-hidden="true">%</span>
-                </label>
-                <label class="check-row" title="Saved image: show each spot's Rf, compound and lane next to its number. Off: numbers only, which stay readable on crowded plates; the details are in the table and CSV. The annotated image is redrawn; no recalculation needed.">
-                    <input type="checkbox" id="label-full"> <span class="lbl-full">full labels</span><span class="lbl-short">full</span>
-                </label>
-            </div>
-            <div class="tool-group tool-group--center">
-                <button id="undo-btn" class="lab-btn btn-lab-outline" data-action="undoEdit" aria-label="Undo" title="Undo the last edit (Ctrl+Z)." disabled>
-                    <svg class="icon"><use href="#i-undo"/></svg>
-                </button>
-                <button id="redo-btn" class="lab-btn btn-lab-outline" data-action="redoEdit" aria-label="Redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)." disabled>
-                    <svg class="icon"><use href="#i-redo"/></svg>
-                </button>
-            </div>
-            <div class="tool-group tool-group--actions">
-                <button id="calculate-btn" class="lab-btn btn-lab-success" data-action="calculateRF" title="Compute RF for each spot and render the annotated image. Needs Min, Max, and at least one spot.">
-                    <svg class="icon"><use href="#i-calc"/></svg> <span class="lbl-full">Calculate RF</span><span class="lbl-short">Calculate</span>
-                </button>
-                <button class="lab-btn btn-lab-danger" data-action="resetCanvas" title="Clear all lines, spots, and results and start over.">
-                    <svg class="icon"><use href="#i-reset"/></svg> <span class="lbl-hide">Reset</span>
-                </button>
-                <button class="lab-btn btn-lab-outline" data-action="toggleHelp" aria-label="Help" title="Show the step-by-step guide.">
-                    <svg class="icon"><use href="#i-help"/></svg> <span class="lbl-hide">Help</span>
-                </button>
-            </div>
-        </div>
+        <!-- The image optimisation screen (shown instead of the analysis below) -->
+        {% include "tlc/_optimise.html" %}
 
-        <!-- Contextual hint: version 1's order — lines first, then spots inside them. -->
+        <!-- Contextual hint: lines first, then spots inside them. -->
         <div id="hint" class="hint" role="status"></div>
         <div id="draft-banner" class="draft-banner" role="status" hidden>
             <span id="draft-text"></span>
@@ -217,34 +141,135 @@
                 <button type="button" class="lab-btn btn-lab-outline" data-action="discardDraft">Discard</button>
             </span>
         </div>
+        <!-- Shown by "Send to ELN" when the plate description is incomplete -->
+        <div id="eln-reminder" class="draft-banner" role="status" hidden>
+            <span id="eln-reminder-text"></span>
+            <span class="draft-actions">
+                <button type="button" class="lab-btn btn-lab-primary" data-action="fillInPlate">Fill in</button>
+                <button type="button" class="lab-btn btn-lab-outline" data-action="sendToElnAnyway">Send anyway</button>
+            </span>
+        </div>
 
-        <!-- Work area: canvas + result. Layout adapts to image orientation. -->
-        <div class="work-area layout-columns" id="work-area">
+        <!-- Analysis: tools beside the plate, the results next to it. -->
+        <div class="work-area" id="work-area">
+            <div class="toolbar" id="toolbar" role="toolbar" aria-label="Analysis tools">
+                <div class="tool-group">
+                    <span class="tool-label">Lines</span>
+                    <button class="lab-btn btn-lab-secondary" data-action="autoDetectLines" id="detect-lines-btn" title="Suggest the Min (baseline) and Max (solvent front) lines with the trained model TLC-LineDet. A suggestion, not a measurement: check both and drag them into place. If only one line is found, the other is an estimate, drawn dashed until you move it." disabled>
+                        <svg class="icon"><use href="#i-wand"/></svg> Suggest Lines
+                    </button>
+                    <button class="lab-btn btn-lab-outline" id="min-line-btn" data-action="addMinLine" title="Mark the baseline / origin — the line where the samples were spotted.">
+                        <svg class="icon"><use href="#i-hline"/></svg> Min Line
+                    </button>
+                    <button class="lab-btn btn-lab-outline" id="max-line-btn" data-action="addMaxLine" title="Mark the solvent front — how far the mobile phase travelled.">
+                        <svg class="icon"><use href="#i-hline"/></svg> Max Line
+                    </button>
+                </div>
+                <div class="tool-group">
+                    <span class="tool-label">Spots</span>
+                    <button class="lab-btn btn-lab-secondary" data-action="autoDetectSpots" id="detect-spots-btn" title="Suggest candidate spots with the trained model TLC-SpotDet, searching only between the Min and Max lines. It can miss faint or touching spots: review the suggestions and add any it missed." disabled>
+                        <svg class="icon"><use href="#i-wand"/></svg> Suggest Spots
+                    </button>
+                    <button class="lab-btn btn-lab-primary" data-action="addSpots" title="Click on the plate to place spots. Double-click (double-tap on touch) a spot to delete it.">
+                        <svg class="icon"><use href="#i-target"/></svg> Add Spots
+                    </button>
+                </div>
+                <div class="tool-group">
+                    <span class="tool-label">Labels</span>
+                    <button class="lab-btn btn-lab-outline" data-action="addHorizontalLine" title="Add a horizontal label line to name a zone or compound.">
+                        <svg class="icon"><use href="#i-hline"/></svg> H-Line
+                    </button>
+                    <button class="lab-btn btn-lab-outline" data-action="addVerticalLine" title="Add a vertical label line to name a lane.">
+                        <svg class="icon"><use href="#i-vline"/></svg> V-Line
+                    </button>
+                </div>
+                <div class="tool-group">
+                    <span class="tool-label">Markers</span>
+                    <label class="check-row" title="Draw a ring around each spot. Rings too small to read, or that would reach another spot's centre, are left out; the dot at the centre always stays.">
+                        <input type="checkbox" id="marker-circles" checked> ring
+                    </label>
+                    <label class="check-row" title="Show each spot's number, as in the table and the CSV.">
+                        <input type="checkbox" id="marker-numbers" checked> number
+                    </label>
+                    <label class="slider-row" for="marker-radius" title="Ring radius, the same for all spots (in pixels of the image).">
+                        <span>radius <span id="marker-radius-value" class="muted"></span></span>
+                        <input type="range" id="marker-radius" min="1" max="100" step="1" value="10" aria-label="Spot ring radius">
+                    </label>
+                </div>
+                <div class="tool-group">
+                    <span class="tool-label">Text</span>
+                    <label class="num-row" for="text-scale" title="Text size of the labels, 10–500% of the size computed from the plate's resolution; it applies to the exported image too.">
+                        <span>text size</span>
+                        <input type="number" id="text-scale" min="10" max="500" step="10" value="100" inputmode="numeric" aria-label="Annotation text size (percent)">
+                        <span aria-hidden="true">%</span>
+                    </label>
+                    <label class="check-row" title="Show each spot's Rf, compound and lane next to its number, on the image and in the exported image. Off: numbers only, which stay readable on crowded plates; the details are in the table and CSV.">
+                        <input type="checkbox" id="label-full"> full labels
+                    </label>
+                </div>
+                <div class="tool-group">
+                    <span class="tool-label">View</span>
+                    <label class="slider-row" for="contrast" title="Viewing only: changes how the plate is shown, not the image that is measured, detected or saved.">
+                        <span>contrast <span id="contrast-value" class="muted">100%</span></span>
+                        <input type="range" id="contrast" min="50" max="300" step="5" value="100" aria-label="Contrast (viewing only)" title="Viewing only: changes how the plate is shown, not the image that is measured, detected or saved.">
+                    </label>
+                    <button type="button" id="contrast-reset" class="lab-btn btn-lab-outline" data-action="resetContrast" title="Viewing only: back to the plate as it is.">
+                        <svg class="icon"><use href="#i-reset"/></svg> Reset contrast
+                    </button>
+                </div>
+                <div class="tool-group tool-group--row">
+                    <button id="undo-btn" class="lab-btn btn-lab-outline" data-action="undoEdit" aria-label="Undo" title="Undo the last edit (Ctrl+Z)." disabled>
+                        <svg class="icon"><use href="#i-undo"/></svg>
+                    </button>
+                    <button id="redo-btn" class="lab-btn btn-lab-outline" data-action="redoEdit" aria-label="Redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)." disabled>
+                        <svg class="icon"><use href="#i-redo"/></svg>
+                    </button>
+                    <button class="lab-btn btn-lab-danger" data-action="resetCanvas" aria-label="Reset" title="Clear all lines, spots and results and start over.">
+                        <svg class="icon"><use href="#i-reset"/></svg>
+                    </button>
+                    <button class="lab-btn btn-lab-outline" data-action="toggleHelp" aria-label="Help" title="Show the step-by-step guide.">
+                        <svg class="icon"><use href="#i-help"/></svg>
+                    </button>
+                </div>
+                <div class="tool-group" id="export-row">
+                    <span class="tool-label">Export</span>
+                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveCSV" title="Download the RF results table as a CSV file." disabled>
+                        <svg class="icon"><use href="#i-download"/></svg> CSV
+                    </button>
+                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveImage" title="Download the annotated image (PNG)." disabled>
+                        <svg class="icon"><use href="#i-download"/></svg> Image
+                    </button>
+                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveAnnotations" title="Download the annotations (JSON): reopen them later on the same image to check or continue the result." disabled>
+                        <svg class="icon"><use href="#i-download"/></svg> Annotations
+                    </button>
+                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveAll" title="Download the CSV, the annotated image and the annotations together, as one ZIP file." disabled>
+                        <svg class="icon"><use href="#i-download"/></svg> Download all
+                    </button>
+                    <button type="button" class="lab-btn btn-lab-outline" data-action="copyRfSummary" title="Copy the Rf values as one line of text, in the style of Chemotion's TLC description, to paste into the ELN." disabled>
+                        <svg class="icon"><use href="#i-copy"/></svg> Copy Rf summary
+                    </button>
+                    <button type="button" class="lab-btn btn-lab-success export-eln hidden" data-action="sendToEln" title="Upload the CSV, the annotated image and the annotations to the ELN entry." disabled>
+                        <svg class="icon"><use href="#i-cloud-up"/></svg> Send to ELN
+                    </button>
+                </div>
+            </div>
+
             <div class="panel panel-canvas">
                 <h5 class="panel-title">Plate</h5>
-                <div id="canvas-container"><canvas id="image-canvas"></canvas></div>
+                <div id="canvas-container">
+                    <canvas id="image-canvas"></canvas>
+                    <canvas id="overlay-canvas" aria-hidden="true"></canvas>
+                </div>
             </div>
 
             <div class="panel panel-result">
-                <h5 class="panel-title" id="annotated-heading">Result</h5>
-                <div id="stale-banner" class="stale-banner" role="status">
-                    <svg class="icon"><use href="#i-info"/></svg>
-                    <span>Results are out of date — click <strong>Calculate RF</strong> to refresh.</span>
-                </div>
-                <div id="annotated-wrap" class="annotated-wrap">
-                    <img id="annotated-image" class="hidden" alt="Annotated result">
-                    <!-- The spot of the selected table row, over the annotated image -->
-                    <span id="annotated-ring" class="annotated-ring" hidden></span>
-                </div>
-                <p id="result-placeholder" class="muted text-sm">
-                    Set the reference lines and spots, then <strong>Calculate RF</strong> —
-                    the annotated image and values appear here.
-                </p>
+                <h5 class="panel-title">Results</h5>
+                <p id="results-hint" class="results-hint show">Load an image</p>
                 <div class="table-scroll">
                     <table id="values-table">
                         <thead>
                             <tr>
-                                <th class="col-n" title="Number shown next to the spot on the annotated image">#</th>
+                                <th class="col-n" title="Number shown next to the spot on the image">#</th>
                                 <th>Lane (V)</th>
                                 <th class="col-lane-type">Lane type</th>
                                 <th>Compound (H)</th>
@@ -255,34 +280,6 @@
                         </thead>
                         <tbody></tbody>
                     </table>
-                </div>
-                <div class="export-row" id="export-row">
-                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveCSV" title="Download the RF results table as a CSV file." disabled>
-                        <svg class="icon"><use href="#i-download"/></svg> CSV
-                    </button>
-                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveImage" title="Download the annotated image (PNG)." disabled>
-                        <svg class="icon"><use href="#i-download"/></svg> Image
-                    </button>
-                    <button type="button" class="lab-btn btn-lab-outline" data-action="saveAnnotations" title="Download the annotations (JSON): reopen them later on the same image to check or continue the result." disabled>
-                        <svg class="icon"><use href="#i-download"/></svg> <span class="lbl-full">Annotations</span><span class="lbl-short">JSON</span>
-                    </button>
-                    <button type="button" class="lab-btn btn-lab-outline export-eln" data-action="csvToEln" title="Upload the results CSV to the ELN." disabled>
-                        <svg class="icon"><use href="#i-cloud-up"/></svg> CSV
-                    </button>
-                    <button type="button" class="lab-btn btn-lab-outline export-eln" data-action="imageToEln" title="Upload the annotated image to the ELN." disabled>
-                        <svg class="icon"><use href="#i-cloud-up"/></svg> Image
-                    </button>
-                    <button type="button" class="lab-btn btn-lab-outline export-eln" data-action="annotationsToEln" title="Upload the annotations (JSON) to the ELN." disabled>
-                        <svg class="icon"><use href="#i-cloud-up"/></svg> <span class="lbl-full">Annotations</span><span class="lbl-short">JSON</span>
-                    </button>
-                    <div class="export-extra">
-                        <button type="button" class="lab-btn btn-lab-outline" data-action="saveAll" title="Download the CSV, the annotated image and the annotations together, as one ZIP file." disabled>
-                            <svg class="icon"><use href="#i-download"/></svg> Download all
-                        </button>
-                        <button type="button" class="lab-btn btn-lab-outline" data-action="copyRfSummary" title="Copy the Rf values as one line of text, in the style of Chemotion's TLC description, to paste into the ELN." disabled>
-                            <svg class="icon"><use href="#i-copy"/></svg> Copy Rf summary
-                        </button>
-                    </div>
                 </div>
             </div>
         </div>
@@ -299,59 +296,51 @@
             </div>
             <div id="instructions-box" class="instructions-panel">
                 <ol>
-                    <li>Load a plate image from the ELN or by uploading a local file. Optionally note the
-                        <strong>mobile phase</strong> (solvent mixture) and <strong>stationary phase</strong>
-                        (plate material); they are recorded with the result.</li>
-                    <li><strong>Optional:</strong> click <span class="highlight">Plate Area</span> and drag a
-                        box around the plate. <span class="highlight">Suggest Lines</span> and
-                        <span class="highlight">Suggest Spots</span> then ignore everything outside it, which
-                        helps a lot on photos with much background. It does not place the reference lines. While a plate area is
-                        set, lines and spots must stay inside it — drawing or redrawing the box clamps the lines
-                        to it and drops any spots that fall outside.</li>
+                    <li>Load a plate image from the ELN or by uploading a local file. Optionally note what the plate
+                        was run in: <strong>mobile phase</strong>, <strong>stationary phase</strong> and
+                        <strong>visualisation</strong>. Pick a suggestion or type your own; your recent entries are
+                        offered again. They are recorded with the result.</li>
                     <li>Click <span class="highlight">Suggest Lines</span> to propose the
                         <span class="highlight">Min Line</span> (baseline, where samples were spotted) and the
                         <span class="highlight">Max Line</span> (solvent front, how far the solvent ran), or place
                         them yourself. Drag them into place if needed. If only one line is found, the other
-                        is an estimate, drawn dashed (“Min (estimate)”) until you move it.</li>
+                        is an estimate, drawn dashed (“Min (estimate)”) until you move it. Lines run out into the
+                        margin around the plate, where the buttons to edit or delete them sit.</li>
                     <li>Click <span class="highlight">Suggest Spots</span> — it searches only between Min and
                         Max — or <span class="highlight">Add Spots</span> to mark spots. Review and adjust, and
                         add any spot it missed.</li>
                     <li>Optionally add <span class="highlight">V-Line</span> (lane) and
                         <span class="highlight">H-Line</span> (compound) markers. Pick a type from the list, add
                         free text, or both; click the <strong>&#x270E;</strong> beside a marker to change it later.
-                        Each spot is assigned to the nearest lane and compound marker. An unlabelled lane is left
-                        blank; an unmarked compound shows as “Unknown”.</li>
-                    <li>Click <span class="highlight">Calculate RF</span>, then export as CSV / image / annotations,
-                        all three as one ZIP (<strong>Download all</strong>), or send them to the ELN.
-                        <strong>Copy Rf summary</strong> copies the Rf values as one line of text to paste
-                        into the ELN. Clicking a table row rings its spot on both images.</li>
+                        Each spot is assigned to a compound marker (the nearest) and to the lane marker it lies
+                        in. An unlabelled lane is left blank; an unmarked compound shows as “Unknown”.</li>
+                    <li>The <strong>Rf values update by themselves</strong> after every change. When they look
+                        right, export them as CSV / image / annotations, all three as one ZIP
+                        (<strong>Download all</strong>), or — when the tool was opened from the ELN — send them
+                        all with <strong>Send to ELN</strong>. <strong>Copy Rf summary</strong> copies the Rf
+                        values as one line of text to paste into the ELN. Clicking a table row rings its spot.</li>
                 </ol>
                 <p class="muted text-sm">Drag spots or lines to reposition; double-click (or double-tap on touch) a spot to delete it.
                     Rf runs from 0 (on the baseline) to 1 (at the solvent front); spots outside that range are
                     left out.</p>
-                <p class="muted text-sm"><strong>Crop view</strong> zooms the work area to the plate box (with
-                    a small margin) for easier marking. It only affects what you see here — the saved image keeps its full
-                    original dimensions (including any rotation).</p>
-                <p class="muted text-sm">Results are <strong>numbered</strong>: the number beside each spot on
-                    the annotated image is the row number in the table and the CSV, sorted by lane label and then
-                    by Rf. Tick <strong>full labels</strong> to also print each spot's Rf, compound and lane on
-                    the image. Labels on the plate are sized from the plate's resolution, as on the saved
-                    image. <strong>Text size</strong> (10–500%) scales the text of the saved image only;
-                    changing it, or <strong>full labels</strong>, redraws the annotated image without a
-                    recalculation. Downloads are named after the image and the time of the result, e.g.
-                    <code>plate_2026-11-16_14-32_rf.csv</code>.</p>
-                <p class="muted text-sm"><strong>Rotate</strong> (before you annotate): pick a quarter turn,
-                    then fine-tune the angle (±45°; the arrows step by 0.5°) until the baseline is level —
-                    Rf compares heights, so a tilted photo gives lane-dependent errors.</p>
+                <p class="muted text-sm"><strong>Spot markers.</strong> Each spot is drawn as a ring with a dot at its
+                    centre, and its number. Switch the ring and the number on or off, and set one ring radius for
+                    all spots. A ring that is too small to read, or that would reach another spot's centre, is left
+                    out, so the dot, the exact centre used for Rf, always shows. The saved image follows the same
+                    rules.</p>
+                <p class="muted text-sm">Results are <strong>numbered</strong>: the number beside each spot is the row
+                    number in the table and the CSV, sorted by lane label and then by Rf, highest first within a
+                    lane. Tick <strong>full labels</strong> to also print each spot's Rf, compound and lane.
+                    <strong>Text size</strong> (10–500%) scales the text. Downloads are named after the image and
+                    the time of the export, e.g. <code>plate_2026-11-16_14-32_rf.csv</code>.</p>
+                <p class="muted text-sm"><strong>Contrast</strong> helps to see faint spots. It only changes how the
+                    plate is shown: not the image that is measured, detected or saved.</p>
                 <p class="muted text-sm">Your annotations are kept in this browser as you work: loading the
                     same photo again offers to restore them. <strong>Annotations</strong> (export) saves them
                     as a file; <strong>Open annotations</strong> loads such a file back onto the same photo.</p>
                 <p class="muted text-sm">Suggested lines and spots are <strong>candidates</strong> from two
-                    trained models (TLC-LineDet and TLC-SpotDet). They can be wrong or miss a spot; nothing
-                    is calculated until you have reviewed them and clicked <strong>Calculate RF</strong>.</p>
-                <p class="muted text-sm">After you calculate, changing any annotation marks the results
-                    <strong>out of date</strong> — a banner appears and export is disabled until you click
-                    <strong>Calculate RF</strong> again, so you never save a stale image.</p>
+                    trained models (TLC-LineDet and TLC-SpotDet). They can be wrong or miss a spot: review them
+                    before you rely on the values.</p>
                 <p class="muted text-sm"><strong>Undo / redo</strong> your edits with the toolbar buttons or
                     <strong>Ctrl+Z</strong> / <strong>Ctrl+Y</strong> (<strong>Ctrl+Shift+Z</strong>).</p>
             </div>

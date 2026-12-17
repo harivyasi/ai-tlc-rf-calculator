@@ -3,24 +3,29 @@
 Pure functions, no request handling. The view validates the payload and
 computes each spot's Rf (:func:`tlc.views.rf_from_positions`); this module
 
-* assigns every retained spot to the nearest lane marker (V-line, by |Δx|) and
-  the nearest compound marker (H-line, by |Δy|) -- SI Eq. 10 and 11;
+* assigns a retained spot to a lane marker (V-line, by |Δx|) only when it
+  lies in that line's lane (see :func:`_lane_of`), and to the nearest compound
+  marker (H-line, by |Δy|) -- SI Eq. 10 and 11;
 * orders the rows by lane label (natural order, unlabelled lanes last), then
-  by Rf, and numbers them 1..n. The number is shown on the annotated image,
-  in the table and in the CSV, so a crowded image stays readable;
+  by Rf, highest first, and numbers them 1..n. The number is shown on the
+  annotated image, in the table and in the CSV, so a crowded image stays
+  readable;
 * draws the annotated image: the baseline, solvent front and markers it was
-  calculated from (SI 8.2), and each retained spot with its number, plus its
-  Rf, compound and lane when full labels are requested;
-* writes the CSV, with the same columns in the same order as the table, plus
-  how each spot was placed and a block recording how the results were made
-  (SI 10.3 / 11.4).
+  calculated from (SI 8.2), and each retained spot as a ring, a centre dot and
+  its number (numbers and rings switchable; the dot stays), plus its Rf, compound and lane when full
+  labels are requested;
+* writes the CSV: "#" metadata lines recording how the results were made
+  (SI 10.3 / 11.4), one header row and a row per spot, then the Rf summary
+  sentence as a last "#" line.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import math
 import re
+import statistics
 from typing import Any
 
 import cv2
@@ -89,29 +94,63 @@ def spot_source(spot: dict[str, Any]) -> str:
     return "manual"
 
 
-def build_rows(spots: list[tuple[Any, ...]], markers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _lane_of(lanes: list[dict[str, Any]], x: float, one_lane_reach: float) -> dict[str, Any] | None:
+    """The V-line whose lane holds a spot at ``x``, or ``None``.
+
+    A spot belongs to its nearest V-line only if it is closer than half the
+    distance to the next V-line; with a single V-line, only if it is closer
+    than ``one_lane_reach``. Without this a spot far from every line took the
+    nearest line's label (one "co-spotting" line labelled a whole plate).
+    """
+    line = _nearest(lanes, "x", x)
+    if line is None:
+        return None
+    gaps = [abs(other["x"] - line["x"]) for other in lanes if other is not line]
+    gaps = [gap for gap in gaps if gap > 0]  # a duplicate line is the same lane
+    reach = min(gaps) / 2 if gaps else one_lane_reach
+    return line if abs(line["x"] - x) < reach else None
+
+
+def build_rows(
+    spots: list[tuple[Any, ...]],
+    markers: list[dict[str, Any]],
+    image_width: float | None = None,
+) -> list[dict[str, Any]]:
     """Assign context to each retained spot, sort, and number the rows.
 
     Args:
-        spots: ``(x, y, rf)`` or ``(x, y, rf, source)`` per retained spot,
-            original-image px; the source defaults to "manual".
+        spots: ``(x, y, rf)``, ``(x, y, rf, source)`` or ``(x, y, rf, source,
+            box)`` per retained spot, working-image px; the source defaults
+            to "manual", ``box`` is the detected box's ``(width, height)`` or
+            ``None``.
         markers: Validated H/V lines, each ``{"type", "x"|"y", "text", "kind"}``.
+        image_width: Working image width, px, for the reach of a lone V-line
+            when no spot has a box (4 % of it); ``None`` is unlimited.
 
     Returns:
         Rows ``{"n", "x", "y", "rf", "solvent", "solvent_type", "compound",
-        "compound_type", "source"}``; ``solvent`` is the lane (kept under its historical
-        key). An unlabelled lane is blank; a spot with no compound marker, or
-        one carrying neither text nor type, is "Unknown" (decision D6).
+        "compound_type", "source", "box"}``; ``solvent`` is the lane (kept
+        under its historical key), blank for an unlabelled lane or a spot in
+        no lane. A spot with no compound marker, or one carrying neither text
+        nor type, is "Unknown" (decision D6). ``box`` is the box's mean side,
+        or ``None``; the view drops it from responses.
     """
     lanes = [m for m in markers if m["type"] == "vertical"]
     compounds = [m for m in markers if m["type"] == "horizontal"]
 
+    widths = [s[4][0] for s in spots if len(s) > 4 and s[4]]
+    if widths:
+        reach = 0.6 * statistics.median(widths)
+    else:
+        reach = 0.04 * image_width if image_width else float("inf")
+
     rows: list[dict[str, Any]] = []
     for x, y, rf, *rest in spots:
-        lane = _nearest(lanes, "x", x)
+        lane = _lane_of(lanes, x, reach)
         compound = _nearest(compounds, "y", y)
         compound_text = compound["text"] if compound else ""
         compound_type = compound["kind"] if compound else ""
+        box = rest[1] if len(rest) > 1 and rest[1] else None
         rows.append(
             {
                 "x": x,
@@ -122,10 +161,11 @@ def build_rows(spots: list[tuple[Any, ...]], markers: list[dict[str, Any]]) -> l
                 "compound": compound_text or ("" if compound_type else "Unknown"),
                 "compound_type": compound_type,
                 "source": rest[0] if rest else "manual",
+                "box": (box[0] + box[1]) / 2 if box else None,
             }
         )
 
-    rows.sort(key=lambda r: (r["solvent"] == "", natural_key(r["solvent"]), r["rf"], r["x"]))
+    rows.sort(key=lambda r: (r["solvent"] == "", natural_key(r["solvent"]), -r["rf"], r["x"]))
     for n, row in enumerate(rows, start=1):
         row["n"] = n
     return rows
@@ -202,18 +242,23 @@ def draw_annotations(
     markers: list[dict[str, Any]],
     text_scale: float = 1.0,
     full_labels: bool = False,
+    spot_marks: dict[str, Any] | None = None,
 ) -> None:
     """Draw the analysis onto ``image`` (in place, full resolution).
 
     Reference lines and markers come first, so spot labels sit on top.
     Sizes scale with the image so a 3 MP and a 50 MP plate look alike;
     ``text_scale`` (the user's text-size setting) scales the text only.
+    ``spot_marks`` is ``{"radius", "circles", "numbers"}`` (defaults: auto
+    radius, both on); see :func:`spot_ring_radius`.
     """
+    marks = {"radius": None, "circles": True, "numbers": True, **(spot_marks or {})}
     text_scale = max(0.1, min(5.0, text_scale))
     height, width = image.shape[:2]
     s = max(1.0, min(height, width) / 1000.0)
-    line_t = max(1, round(2 * s))
-    radius = max(4, round(9 * s))
+    # Thin lines: 1 px per 1000 px of the shorter side, never below 1 px.
+    line_t = max(1, round(min(height, width) / 1000.0))
+    dot_r = max(2, round(3 * s))
     font_scale = 0.55 * s * text_scale
     text_t = max(1, round(1.5 * s * text_scale))
     pad = round(6 * s)
@@ -248,38 +293,70 @@ def draw_annotations(
 
     for row in rows:
         x, y = int(row["x"]), int(row["y"])
-        cv2.circle(image, (x, y), radius, _ORANGE, line_t)
-        left = x + radius + pad
-        # The number is the key into the table and CSV, so it is always drawn
-        # and a little larger than the other text.
-        _text(image, str(row["n"]), (left, y - pad), font_scale * 1.3, text_t + 1)
+        ring = spot_ring_radius(row, marks["radius"], min(height, width))
+        # A ring too small to tell from its dot, or reaching a neighbour's
+        # centre, would mislead: draw the dot alone.
+        collapsed = ring < 3 * dot_r or any(
+            other is not row and math.hypot(other["x"] - row["x"], other["y"] - row["y"]) <= ring
+            for other in rows
+        )
+        reach = dot_r
+        # The dot marks the centre and is always drawn; "circles" switches
+        # only the ring.
+        if marks["circles"] and not collapsed:
+            cv2.circle(image, (x, y), round(ring), _ORANGE, line_t)
+            reach = round(ring)
+        cv2.circle(image, (x, y), dot_r, _WHITE, -1)
+        cv2.circle(image, (x, y), max(1, dot_r - 1), _ORANGE, -1)
+        left = x + reach + pad
+        # The number is the key into the table and CSV, so it is a little
+        # larger than the other text.
+        if marks["numbers"]:
+            _text(image, str(row["n"]), (left, y - pad), font_scale * 1.3, text_t + 1)
         if full_labels:
             details = [f"Rf {row['rf']:.2f}", row["compound"], row["solvent"]]
             for i, text in enumerate((t for t in details if t), start=1):
                 _text(image, text, (left, y - pad + i * row_gap), font_scale, text_t)
 
 
+def spot_ring_radius(
+    row: dict[str, Any],
+    requested: float | None,
+    shorter_side: float,
+) -> float:
+    """Ring radius, working-image px: the requested one, else half the spot's
+    detected box size, else 1.5 % of the image's shorter side."""
+    if requested:
+        return float(requested)
+    box = row.get("box")
+    return box / 2 if box else 0.015 * shorter_side
+
+
 # ---------------------------------------------------------------------------
 # CSV
 # ---------------------------------------------------------------------------
 
-# Same columns, same order as the results table, then how each spot was
-# placed (kept out of the compact table). Chemotion stores an uploaded
-# CSV as a plain attachment and parses nothing in it (checked in
+# One "#" block of metadata, one header row, a row per spot, and the Rf
+# summary as a last "#" line: readable by a person, and by pandas
+# (``comment="#"``) or any CSV reader that skips "#" lines. Chemotion stores an
+# uploaded CSV as a plain attachment and parses nothing in it (checked in
 # chemotion_ELN: upload_attachment_from_third_party_app), so the layout is
-# chosen for people. The column names, the CHMO line and the "Details" line
-# are kept from version 1; the Details sentence matches how Rf values
-# are written in Chemotion's free-text field, e.g. "0.53 (A), 0.50 (B)", so
-# Rf has two decimals there and in the column, as in the table.
+# chosen for people. The summary sentence matches how Rf values are written in
+# Chemotion's free-text field, e.g. "0.53 (A), 0.50 (B)", so Rf has two
+# decimals there and in the column, as in the table.
 CSV_HEADER = [
     "spot",
-    "mixture_label (X axis)",
-    "mixture_type",
-    "substance_label (Y axis)",
-    "substance_type",
-    "RF value",
-    "spot source",
+    "lane",
+    "lane_type",
+    "compound",
+    "compound_type",
+    "Rf",
+    "source",
+    "x_px",
+    "y_px",
 ]
+MEASUREMENT = "thin layer chromatography (TLC), CHMO:0001007"
+DEFAULT_VISUALISATION = "UV-Vis in nm, staining"
 
 
 def _cell(value: Any) -> str:
@@ -290,28 +367,54 @@ def _cell(value: Any) -> str:
     return text
 
 
-def details_sentence(rows: list[dict[str, Any]], mobile_phase: str = "") -> str:
+def details_sentence(
+    rows: list[dict[str, Any]], mobile_phase: str = "", visualisation: str = ""
+) -> str:
     """The Rf values as one sentence in the style of Chemotion's TLC free text.
 
-    ``TLC (<mobile phase>); Rf (UV-Vis in nm, staining) = 0.53 (A)[h1], ...``;
-    without a mobile phase, version 1's placeholder "solvents" stays.
+    ``TLC (<mobile phase>); Rf (<visualisation>) = 0.53 (A)[h1], ...``;
+    without a mobile phase, version 1's placeholder "solvents" stays, and
+    without a visualisation "UV-Vis in nm, staining".
     """
     inline = ", ".join(f"{row['rf']:.2f} ({row['compound']})[h{row['n']}]" for row in rows)
-    return f"TLC ({mobile_phase or 'solvents'}); Rf (UV-Vis in nm, staining) = {inline}."
+    return (
+        f"TLC ({mobile_phase or 'solvents'}); "
+        f"Rf ({visualisation or DEFAULT_VISUALISATION}) = {inline}."
+    )
+
+
+def _comment(text: Any) -> str:
+    """Text for a "#" line that a spreadsheet will not split into cells or evaluate.
+
+    The line must stay a plain "#" comment for CSV readers, so it cannot be one
+    quoted cell. Instead every separator (comma, semicolon) is followed by a
+    space, a quote mark after one is a leading apostrophe-guard, and a quote
+    character becomes an apostrophe. A cell cut at a separator then starts with
+    a space or an apostrophe, never with ``= + - @``.
+    """
+    one_line = " ".join(str(text).split()).replace('"', "'")
+    return re.sub(
+        r"([,;])\s*([=+\-@]?)",
+        lambda m: f"{m[1]} {'' if not m[2] else chr(39) + m[2]}",
+        one_line,
+    )
 
 
 def csv_text(
     rows: list[dict[str, Any]],
-    provenance: list[tuple[str, str]] | None = None,
+    metadata: list[tuple[str, str]] | None = None,
     mobile_phase: str = "",
+    visualisation: str = "",
 ) -> str:
     """The results CSV, as text.
 
-    ``provenance`` is written last as ``key;value`` lines, in the style of the
-    CHMO line at the top. ``mobile_phase`` fills the Details sentence.
+    ``metadata`` is written first as ``# key: value`` lines, after the
+    measurement line. ``mobile_phase`` and ``visualisation`` fill the summary.
     """
     out = io.StringIO()
-    out.write("Measurement type;thin layer chromatography (TLC);CHMO:0001007\n\n")
+    out.write(f"# measurement: {MEASUREMENT}\n")
+    for key, value in metadata or []:
+        out.write(f"# {_comment(key)}: {_comment(value)}\n")
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(CSV_HEADER)
     for row in rows:
@@ -324,11 +427,10 @@ def csv_text(
                 _cell(row["compound_type"]),
                 f"{row['rf']:.2f}",  # as in the table: 0.50, not 0.5
                 row.get("source", "manual"),
+                f"{row['x']:.1f}",
+                f"{row['y']:.1f}",
             ]
         )
-    out.write(f"\nDetails:\n{details_sentence(rows, mobile_phase)}\n")
-    if provenance:
-        out.write("\nProvenance:\n")
-        for key, value in provenance:
-            out.write(f"{key};{_cell(value)}\n")
+    summary = details_sentence(rows, mobile_phase, visualisation)
+    out.write(f"# Rf summary: {_comment(summary)}\n")
     return out.getvalue()

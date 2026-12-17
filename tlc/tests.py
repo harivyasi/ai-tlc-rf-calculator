@@ -8,6 +8,7 @@ import glob
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -1145,6 +1146,23 @@ class HeaderCheckTests(SimpleTestCase):
         self.assertIn("not a valid image", response.json()["error"])
 
 
+def _read_csv(text: str) -> tuple[dict[str, str], list[list[str]], str]:
+    """Split a results CSV into its "#" metadata, table rows (header first)
+    and the final Rf summary sentence."""
+    meta: dict[str, str] = {}
+    summary = ""
+    table = []
+    for line in text.splitlines():
+        if line.startswith("# Rf summary: "):
+            summary = line.removeprefix("# Rf summary: ")
+        elif line.startswith("# "):
+            key, _, value = line[2:].partition(": ")
+            meta[key] = value
+        else:
+            table.append(line)
+    return meta, list(csv.reader(table)), summary
+
+
 class ProvenanceTests(SimpleTestCase):
     """The CSV records how each spot was placed and how the result was made."""
 
@@ -1154,11 +1172,16 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(results.spot_source({"auto": True, "moved": True}), "detected, moved")
         self.assertEqual(results.spot_source({"auto": "yes"}), "manual")  # booleans only
 
-    def test_provenance_block_closes_the_csv(self) -> None:
+    def test_metadata_comes_first_and_summary_last(self) -> None:
         rows = results.build_rows([(0, 0, 0.5, "detected")], [])
-        text = results.csv_text(rows, [("app", "TLC RF Calculator 9"), ("image", "=evil")])
-        self.assertTrue(text.endswith("\nProvenance:\napp;TLC RF Calculator 9\nimage;'=evil\n"))
-        self.assertIn(",0.50,detected\n", text)
+        text = results.csv_text(rows, [("app", "TLC RF Calculator 9"), ("image", "two\nlines")])
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
+        self.assertEqual(lines[1:3], ["# app: TLC RF Calculator 9", "# image: two lines"])
+        self.assertTrue(lines[3].startswith("spot,lane,lane_type,compound,compound_type,Rf,"))
+        self.assertEqual(lines[4], "1,,,Unknown,,0.50,detected,0.0,0.0")
+        self.assertTrue(lines[-1].startswith("# Rf summary: TLC (solvents);"))
+        self.assertEqual(sum(not line.startswith("#") for line in lines), 2)  # header + 1 row
 
     def test_calculate_records_sources_and_provenance(self) -> None:
         tmp = tempfile.mkdtemp()
@@ -1185,46 +1208,141 @@ class ProvenanceTests(SimpleTestCase):
             sorted(row["source"] for row in body["rf_values"]),
             ["detected", "detected, moved", "manual"],
         )
-        provenance = dict(
-            line.split(";", 1) for line in text.split("Provenance:\n")[1].splitlines()
-        )
-        self.assertEqual(provenance["image"], "plate 7.jpg")
-        self.assertEqual(provenance["rotation"], "90 degrees clockwise")
-        self.assertEqual(provenance["plate area"], "x=10, y=20, width=200, height=250")
-        self.assertEqual(len(provenance["image sha256"]), 64)
-        self.assertIn(SPOT_SHA256, provenance["TLC-SpotDet"])
-        self.assertIn(LINE_SHA256, provenance["TLC-LineDet"])
-        self.assertRegex(provenance["calculated"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-        self.assertTrue(provenance["app"].startswith("TLC RF Calculator "))
-        self.assertEqual(provenance["mobile phase"], "not given")
-        self.assertEqual(provenance["stationary phase"], "not given")
-        self.assertIn("\nTLC (solvents); Rf (UV-Vis in nm, staining) = ", text)
+        meta, table, summary = _read_csv(text)
+        self.assertEqual(meta["working image"], "plate 7.jpg")
+        self.assertEqual(meta["original image"], "plate 7.jpg")  # not optimised
+        self.assertEqual(meta["rotation"], "90 degrees clockwise")
+        self.assertEqual(meta["plate area"], "x=10, y=20, width=200, height=250")
+        self.assertEqual(len(meta["working image sha256"]), 64)
+        self.assertEqual(meta["original image sha256"], meta["working image sha256"])
+        self.assertEqual(meta["optimisation"], "none")
+        self.assertIn(SPOT_SHA256, meta["TLC-SpotDet"])
+        self.assertIn(LINE_SHA256, meta["TLC-LineDet"])
+        self.assertRegex(meta["date (UTC)"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertTrue(meta["app"].startswith("TLC RF Calculator "))
+        self.assertEqual(meta["mobile phase"], "not given")
+        self.assertEqual(meta["stationary phase"], "not given")
+        self.assertEqual(meta["visualisation"], "not given")
+        self.assertTrue(summary.startswith("TLC (solvents); Rf (UV-Vis in nm, staining) = "))
+        self.assertEqual(table[0][-2:], ["x_px", "y_px"])
+        self.assertEqual({row[7] for row in table[1:]}, {"100.0", "150.0", "200.0"})
 
-    def test_mobile_and_stationary_phase_are_recorded(self) -> None:
-        # Free text, cleaned like marker labels; the mobile phase also fills
-        # the solvent placeholder of the Details sentence.
+    def test_phases_and_visualisation_are_recorded(self) -> None:
+        # Free text, cleaned like marker labels; the mobile phase and the
+        # visualisation also fill the summary sentence.
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         payload = {
             **_valid_payload(),
             "mobilePhase": "  CH/EtOAc\n 4:1 ",
-            "stationaryPhase": "=silica gel 60 F254" + "x" * 200,
+            "plate": {
+                "stationaryPhase": "=silica gel 60 F254" + "x" * 200,
+                "visualisation": "UV 254 nm",
+            },
         }
         with self.settings(MEDIA_ROOT=tmp):
             body = _post_json(self.client, "calculate_rf", payload).json()
             name = body["csv_url"].rsplit("/", 1)[1]
             with open(os.path.join(tmp, name), encoding="utf-8") as fh:
                 text = fh.read()
-        provenance = dict(
-            line.split(";", 1) for line in text.split("Provenance:\n")[1].splitlines()
-        )
-        self.assertEqual(provenance["mobile phase"], "CH/EtOAc 4:1")
-        stationary = provenance["stationary phase"]
-        self.assertTrue(stationary.startswith("'=silica gel 60 F254"), stationary)
-        self.assertEqual(len(stationary), 1 + results.MAX_LABEL_CHARS)
-        details = "TLC (CH/EtOAc 4:1); Rf (UV-Vis in nm, staining) = 0.50 (Unknown)[h1]."
-        self.assertIn("\nDetails:\n" + details + "\n", text)
+        meta, _, summary = _read_csv(text)
+        self.assertEqual(meta["mobile phase"], "CH/EtOAc 4:1")
+        self.assertEqual(meta["visualisation"], "UV 254 nm")
+        self.assertTrue(meta["stationary phase"].startswith("=silica gel 60 F254"))
+        self.assertEqual(len(meta["stationary phase"]), results.MAX_LABEL_CHARS)
+        # A "#" line stays a comment; no separator is followed by a formula.
+        details = "TLC (CH/EtOAc 4:1); Rf (UV 254 nm) = 0.50 (Unknown)[h1]."
+        self.assertEqual(summary, details)
         self.assertEqual(body["details"], details)
+
+    def test_optimisation_is_validated_and_recorded(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        digest = "ab" * 32
+        optimisation = {
+            "skip": False,
+            "perspective": True,
+            "margin": 0.05,
+            "corners": [[0, 0], [299, 0], [299, 299], [0, 299]],
+            "originalSha256": digest,
+            "originalName": "photo.jpg",
+        }
+        with self.settings(MEDIA_ROOT=tmp):
+            body = _post_json(
+                self.client, "calculate_rf", {**_valid_payload(), "optimisation": optimisation}
+            ).json()
+            name = body["csv_url"].rsplit("/", 1)[1]
+            with open(os.path.join(tmp, name), encoding="utf-8") as fh:
+                meta, _, _ = _read_csv(fh.read())
+        self.assertEqual(meta["original image"], "photo.jpg")
+        self.assertEqual(meta["original image sha256"], digest)
+        self.assertNotEqual(meta["working image sha256"], digest)
+        self.assertIn("perspective on, margin 0.05, corners (0.0, 0.0)", meta["optimisation"])
+
+    def test_commas_and_formulas_in_comment_lines_are_neutralised(self) -> None:
+        evil = "a, =HYPERLINK(x); +cmd"
+        rows = results.build_rows(
+            [(0, 0, 0.5)], [_marker("horizontal", 0, "SM, =EVIL()"), _marker("vertical", 0, "L")]
+        )
+        text = results.csv_text(
+            rows, [("mobile phase", evil), ("original image", evil)], mobile_phase=evil
+        )
+        comments = [line for line in text.splitlines() if line.startswith("#")]
+        self.assertEqual(len(comments), 4)  # measurement, two metadata, summary
+        for line in comments:
+            for cell in re.split(r"[,;]", line)[1:]:
+                self.assertTrue(cell[:1] in " '", (line, cell))
+        self.assertIn("a, '=HYPERLINK(x); '+cmd", text)
+        self.assertIn("SM, '=EVIL()", comments[-1])
+
+    def test_evil_values_reach_the_served_csv_safely(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        payload = {
+            **_valid_payload(),
+            "mobilePhase": "a, =HYPERLINK(x)",
+            "optimisation": {"originalName": "p,=cmd.jpg"},
+        }
+        with self.settings(MEDIA_ROOT=tmp):
+            body = _post_json(self.client, "calculate_rf", payload).json()
+            name = body["csv_url"].rsplit("/", 1)[1]
+            with open(os.path.join(tmp, name), encoding="utf-8") as fh:
+                text = fh.read()
+        for line in text.splitlines():
+            if line.startswith("#"):
+                self.assertNotRegex(line, r"[,;]\s*[=+\-@]", line)
+        self.assertIn("# original image: p, '=cmd.jpg", text)
+
+    def test_extras_with_render_false_are_accepted(self) -> None:
+        payload = {
+            **_valid_payload(),
+            "render": False,
+            "optimisation": {"skip": True, "perspective": False, "margin": 0.05},
+            "plate": {"mobilePhase": "x", "stationaryPhase": "y", "visualisation": "z"},
+            "markers": {"radius": 12, "circles": True, "numbers": False},
+        }
+        response = _post_json(self.client, "calculate_rf", payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Rf (z)", response.json()["details"])
+
+    def test_malformed_extras_are_rejected(self) -> None:
+        bad: tuple[dict[str, Any], ...] = (
+            {"optimisation": "yes"},
+            {"optimisation": {"margin": 0.5}},
+            {"optimisation": {"corners": [[0, 0]]}},
+            {"optimisation": {"originalSha256": "zz"}},
+            {"optimisation": {"skip": "no"}},
+            {"plate": []},
+            {"plate": {"mobilePhase": 3}},
+            {"markers": {"radius": -1}},
+            {"markers": {"radius": 0}},
+            {"markers": {"radius": "big"}},
+            {"markers": {"circles": "yes"}},
+            {"markers": []},
+        )
+        for extra in bad:
+            response = _post_json(self.client, "calculate_rf", {**_valid_payload(), **extra})
+            self.assertEqual(response.status_code, 400, extra)
 
 
 class FineRotationTests(SimpleTestCase):
@@ -1439,7 +1557,7 @@ def _marker(kind_: str, pos: float, text: str = "", kind: str = "") -> dict[str,
 class ResultRowsTests(SimpleTestCase):
     """Ordering, numbering and labelling of result rows (tlc.results)."""
 
-    def test_rows_are_sorted_by_lane_label_naturally_then_rf(self) -> None:
+    def test_rows_are_sorted_by_lane_label_naturally_then_highest_rf_first(self) -> None:
         lanes = [
             _marker("vertical", 100, "Lane 10"),
             _marker("vertical", 200, "Lane 2"),
@@ -1450,17 +1568,19 @@ class ResultRowsTests(SimpleTestCase):
             (200, 0, 0.7),
             (200, 0, 0.2),
             (300, 0, 0.5),
-            (999, 0, 0.9),
+            (300, 0, 0.9),
+            (999, 0, 0.8),  # far from every lane
         ]
-        rows = results.build_rows(spots, lanes[:2] + lanes[2:])
+        rows = results.build_rows(spots, lanes)
         self.assertEqual(
             [(r["n"], r["solvent"], r["rf"]) for r in rows],
             [
-                (1, "lane 1", 0.5),
-                (2, "lane 1", 0.9),  # x=999 is nearest to lane 1 at x=300
-                (3, "Lane 2", 0.2),
-                (4, "Lane 2", 0.7),
+                (1, "lane 1", 0.9),
+                (2, "lane 1", 0.5),
+                (3, "Lane 2", 0.7),
+                (4, "Lane 2", 0.2),
                 (5, "Lane 10", 0.3),
+                (6, "", 0.8),  # no lane: blank, last
             ],
         )
 
@@ -1470,6 +1590,39 @@ class ResultRowsTests(SimpleTestCase):
             [_marker("vertical", 10, ""), _marker("vertical", 500, "B")],
         )
         self.assertEqual([r["solvent"] for r in rows], ["B", ""])
+
+    def test_one_v_line_labels_only_spots_in_its_lane(self) -> None:
+        # The reported bug: one "co-spotting" line labelled all ten spots.
+        spots = [(x, 100 + x % 7, 0.5) for x in (100, 104, 300, 500, 700, 900)]
+        lane = [_marker("vertical", 100, "co-spotting")]
+        rows = results.build_rows(spots, lane, image_width=1000)  # reach 4 % = 40 px
+        labelled = {r["x"] for r in rows if r["solvent"]}
+        self.assertEqual(labelled, {100, 104})
+        # With boxes, the reach is 0.6 x the median box width (here 20 px).
+        boxed = [(x, y, rf, "detected", (30, 30)) for x, y, rf in spots]
+        rows = results.build_rows(boxed, lane, image_width=1000)
+        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104})
+        wide = [(x, y, rf, "detected", (500, 30)) for x, y, rf in spots]  # reach 300
+        rows = results.build_rows(wide, lane, image_width=1000)
+        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104, 300})
+        wide_lane = [_marker("vertical", 300, "A")]
+        rows = results.build_rows(wide, wide_lane, image_width=1000)
+        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104, 300, 500})
+
+    def test_several_v_lines_use_half_the_gap_to_the_nearest_other(self) -> None:
+        lanes = [_marker("vertical", 100, "A"), _marker("vertical", 200, "B")]
+        rows = results.build_rows(
+            [(110, 0, 0.1), (149, 0, 0.2), (151, 0, 0.3), (230, 0, 0.4), (260, 0, 0.5)], lanes
+        )
+        by_x = {r["x"]: r["solvent"] for r in rows}
+        # Gap 100: reach 50 px each side; 151 is nearest B (49 px), 260 is 60 px out.
+        self.assertEqual(by_x, {110: "A", 149: "A", 151: "B", 230: "B", 260: ""})
+
+    def test_h_lines_still_label_every_spot_with_the_nearest(self) -> None:
+        rows = results.build_rows(
+            [(5, 400, 0.5)], [_marker("horizontal", 100, "SM"), _marker("horizontal", 900, "P")]
+        )
+        self.assertEqual(rows[0]["compound"], "SM")
 
     def test_types_and_unknown_compound(self) -> None:
         markers = [
@@ -1506,41 +1659,43 @@ class ResultCsvTests(SimpleTestCase):
             ],
         )
 
-    def test_layout_matches_the_table_and_keeps_the_chmo_and_details_lines(self) -> None:
-        text = results.csv_text(self._rows())
+    def test_layout_is_metadata_header_rows_then_summary(self) -> None:
+        text = results.csv_text(self._rows(), [("app", "x")])
         lines = text.split("\n")
-        self.assertEqual(lines[0], "Measurement type;thin layer chromatography (TLC);CHMO:0001007")
-        self.assertEqual(lines[1], "")
-        self.assertEqual(
-            lines[2],
-            "spot,mixture_label (X axis),mixture_type,substance_label (Y axis),"
-            "substance_type,RF value,spot source",
-        )
-        self.assertIn("Details:", lines)
-        self.assertIn("TLC (solvents); Rf (UV-Vis in nm, staining) = ", text)
+        self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
+        self.assertEqual(lines[1], "# app: x")
+        self.assertEqual(lines[2], "spot,lane,lane_type,compound,compound_type,Rf,source,x_px,y_px")
+        self.assertTrue(lines[-2].startswith("# Rf summary: TLC (solvents); Rf (UV-Vis in nm"))
+        self.assertEqual(lines[-1], "")
 
     def test_cells_are_quoted_and_formula_safe(self) -> None:
-        text = results.csv_text(self._rows())
-        table = text.split("\n\n")[1]
-        rows = list(csv.reader(io.StringIO(table)))
-        header, *body = rows
-        self.assertEqual(len(header), 7)
-        self.assertTrue(all(len(row) == 7 for row in body), body)
+        _, table, _ = _read_csv(results.csv_text(self._rows()))
+        header, *body = table
+        self.assertEqual(len(header), 9)
+        self.assertTrue(all(len(row) == 9 for row in body), body)
         by_lane = {row[1]: row for row in body}
         self.assertEqual(
             by_lane["A, crude"],
-            ["2", "A, crude", "product 1", "SM", "starting material", "0.50", "manual"],
+            [
+                "2",
+                "A, crude",
+                "product 1",
+                "SM",
+                "starting material",
+                "0.50",
+                "manual",
+                "0.0",
+                "0.0",
+            ],
         )
         self.assertIn("'=HYPERLINK", next(k for k in by_lane if "HYPERLINK" in k))
 
     def test_rf_is_written_with_two_decimals_as_in_the_table(self) -> None:
         rows = results.build_rows([(0, 0, 0.5), (100, 0, 1.0), (200, 0, 0.0)], [])
-        text = results.csv_text(rows)
-        table = list(csv.reader(io.StringIO(text.split("\n\n")[1])))
+        _, table, summary = _read_csv(results.csv_text(rows))
         self.assertEqual(sorted(row[5] for row in table[1:]), ["0.00", "0.50", "1.00"])
-        details = text.split("Details:\n")[1].splitlines()[0]
-        self.assertIn("0.50 (Unknown)[h", details)
-        self.assertNotIn("0.5 (", details)
+        self.assertIn("0.50 (Unknown)[h", summary)
+        self.assertNotIn("0.5 (", summary)
 
     def test_served_csv_matches_the_response(self) -> None:
         payload = _valid_payload()
@@ -1553,11 +1708,178 @@ class ResultCsvTests(SimpleTestCase):
             served = fh.read()
         os.remove(os.path.join(settings.MEDIA_ROOT, name))
         os.remove(os.path.join(settings.MEDIA_ROOT, body["annotated_image_url"].split("/")[-1]))
-        table, provenance = served.split("\nProvenance:\n")
-        table = table.removesuffix("\n") + "\n"
-        self.assertEqual(table, results.csv_text(body["rf_values"]))
-        self.assertIn("app;TLC RF Calculator", provenance)
+        meta, table, summary = _read_csv(served)
+        self.assertEqual(len(table) - 1, len(body["rf_values"]))
+        self.assertEqual(summary, body["details"])
+        self.assertTrue(meta["app"].startswith("TLC RF Calculator"))
         self.assertEqual(body["rf_values"][0]["n"], 1)
+
+
+class RenderFalseTests(SimpleTestCase):
+    """``render: false`` answers rows and the summary without drawing."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_returns_rows_and_details_and_writes_nothing(self) -> None:
+        payload = {**_valid_payload(), "render": False, "mobilePhase": "EtOAc"}
+        with (
+            self.settings(MEDIA_ROOT=self.tmp),
+            mock.patch("tlc.views._decode_image_bytes") as decode,
+        ):
+            response = _post_json(Client(), "calculate_rf", payload)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(sorted(body), ["details", "rf_values"])
+        self.assertEqual(body["rf_values"][0]["rf"], 0.5)
+        self.assertNotIn("box", body["rf_values"][0])
+        self.assertEqual(
+            body["details"], "TLC (EtOAc); Rf (UV-Vis in nm, staining) = 0.50 (Unknown)[h1]."
+        )
+        self.assertEqual(os.listdir(self.tmp), [])
+        decode.assert_not_called()  # the pixels are never decoded
+
+    def test_rows_match_the_rendered_result(self) -> None:
+        payload = {**_valid_payload(), "spots": [{"x": 10, "y": 100}, {"x": 20, "y": 50}]}
+        with self.settings(MEDIA_ROOT=self.tmp):
+            fast = _post_json(Client(), "calculate_rf", {**payload, "render": False}).json()
+            full = _post_json(Client(), "calculate_rf", payload).json()
+        self.assertEqual(fast["rf_values"], full["rf_values"])
+        self.assertEqual(fast["details"], full["details"])
+        self.assertIn("annotated_image_url", full)
+
+    def test_plate_region_is_only_recorded_so_both_modes_label_alike(self) -> None:
+        # plateRegion is not a crop here: the rows' frame is the whole image.
+        payload = {
+            **_valid_payload(),
+            "plateRegion": {"x": 100, "y": 0, "width": 50, "height": 200},
+            "lines": [
+                {"type": "min", "y": 200},
+                {"type": "max", "y": 0},
+                {"type": "vertical", "x": 20, "text": "L"},
+            ],
+            "spots": [{"x": 25, "y": 100}, {"x": 200, "y": 100}],
+        }
+        with self.settings(MEDIA_ROOT=self.tmp):
+            fast = _post_json(Client(), "calculate_rf", {**payload, "render": False}).json()
+            full = _post_json(Client(), "calculate_rf", payload).json()
+        self.assertEqual(fast["rf_values"], full["rf_values"])
+        self.assertEqual({r["x"]: r["solvent"] for r in fast["rf_values"]}, {25: "L", 200: ""})
+
+    def test_a_missing_image_is_still_refused(self) -> None:
+        payload = {**_valid_payload(), "render": False}
+        del payload["isLocalImage"], payload["imageData"]
+        payload["imageSrc"] = "gone.png"
+        with self.settings(MEDIA_ROOT=self.tmp):
+            response = _post_json(Client(), "calculate_rf", payload)
+        self.assertEqual(response.status_code, 400)
+
+    def test_a_lone_v_line_reach_uses_the_working_image_width(self) -> None:
+        # 90 degrees swaps the frame: 400 px wide after turning a 100 x 400 image.
+        payload = {
+            **_valid_payload(),
+            "imageData": _png_data_url(100, 400),
+            "rotation": 90,
+            "render": False,
+            "lines": [
+                {"type": "min", "y": 90},
+                {"type": "max", "y": 0},
+                {"type": "vertical", "x": 50, "text": "L"},
+            ],
+            "spots": [{"x": 60, "y": 50}, {"x": 200, "y": 50}],
+        }
+        with self.settings(MEDIA_ROOT=self.tmp):
+            rows = _post_json(Client(), "calculate_rf", payload).json()["rf_values"]
+        self.assertEqual({r["x"]: r["solvent"] for r in rows}, {60: "L", 200: ""})
+
+
+class SpotMarkTests(SimpleTestCase):
+    """Rings, dots and numbers, and when a ring collapses to its dot."""
+
+    def _draw(self, rows: list[dict[str, Any]], **marks: Any) -> np.ndarray:
+        img = np.full((1000, 1000, 3), 128, dtype=np.uint8)
+        results.draw_annotations(img, rows, min_y=990, max_y=10, markers=[], spot_marks=marks)
+        return img
+
+    @staticmethod
+    def _row(n: int, x: float, y: float, box: float | None = None) -> dict[str, Any]:
+        return {"n": n, "x": x, "y": y, "rf": 0.5, "compound": "", "solvent": "", "box": box}
+
+    def test_ring_is_drawn_at_the_box_radius_with_a_centre_dot(self) -> None:
+        img = self._draw([self._row(1, 500, 500, box=100)], numbers=False)
+        orange = np.array(results._ORANGE)
+        self.assertTrue(np.all(img[500, 450] == orange), img[500, 450])  # ring at r = 50
+        self.assertTrue(np.all(img[500, 500] == orange))  # the dot
+        self.assertTrue(np.all(img[500, 470] == 128))  # nothing between
+
+    def test_default_radius_is_a_fraction_of_the_shorter_side(self) -> None:
+        img = self._draw([self._row(1, 500, 500)], numbers=False)
+        self.assertTrue(np.all(img[500, 485] == np.array(results._ORANGE)))  # 1.5 % of 1000
+
+    def test_radius_setting_wins_over_the_box(self) -> None:
+        img = self._draw([self._row(1, 500, 500, box=100)], radius=80, numbers=False)
+        self.assertTrue(np.all(img[500, 420] == np.array(results._ORANGE)))
+
+    def test_small_ring_collapses_to_the_dot(self) -> None:
+        img = self._draw([self._row(1, 500, 500, box=10)], numbers=False)  # r 5 < 3 x dot
+        self.assertTrue(np.all(img[500, 500] == np.array(results._ORANGE)))
+        self.assertTrue(np.all(img[500, 495] == 128))
+
+    def test_ring_reaching_another_spot_collapses(self) -> None:
+        near = [self._row(1, 500, 500, box=100), self._row(2, 530, 500, box=100)]
+        alone = [self._row(1, 500, 500, box=100), self._row(2, 800, 500, box=100)]
+        self.assertTrue(np.all(self._draw(near, numbers=False)[500, 450] == 128))
+        self.assertTrue(
+            np.all(self._draw(alone, numbers=False)[500, 450] == np.array(results._ORANGE))
+        )
+
+    def test_circles_and_numbers_switch_independently(self) -> None:
+        row = [self._row(1, 500, 500, box=100)]
+        base = np.full((1000, 1000, 3), 128, dtype=np.uint8)
+
+        def ink(img: np.ndarray) -> int:
+            return int(np.any(img != base, axis=2).sum())
+
+        both, circles, numbers, neither = (
+            ink(self._draw(row, circles=c, numbers=n))
+            for c, n in ((True, True), (True, False), (False, True), (False, False))
+        )
+        self.assertGreater(circles, neither)
+        self.assertGreater(numbers, neither)
+        self.assertGreater(both, max(circles, numbers))
+
+    def test_the_centre_dot_stays_when_circles_are_off(self) -> None:
+        row = [self._row(1, 500, 500, box=100)]
+        orange = np.array(results._ORANGE)
+        for numbers in (True, False):
+            img = self._draw(row, circles=False, numbers=numbers)
+            self.assertTrue(np.all(img[500, 500] == orange), numbers)  # dot
+            self.assertTrue(np.all(img[500, 450] == 128), numbers)  # no ring
+
+    def test_lines_are_one_pixel_per_thousand(self) -> None:
+        img = np.full((2000, 3000, 3), 128, dtype=np.uint8)  # shorter side 2000: 2 px
+        results.draw_annotations(img, [], min_y=1900, max_y=100, markers=[])
+        thick = int(np.all(img[:, 1500] == np.array(results._YELLOW), axis=1).sum())
+        small = np.full((500, 700, 3), 128, dtype=np.uint8)
+        results.draw_annotations(small, [], min_y=450, max_y=50, markers=[])
+        thin = int(np.all(small[:, 350] == np.array(results._YELLOW), axis=1).sum())
+        self.assertEqual(thin, 1)
+        self.assertGreater(thick, thin)
+
+    def test_markers_reach_the_renderer_from_the_request(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        payload = {**_valid_payload(), "markers": {"radius": 40, "circles": False}}
+        with (
+            self.settings(MEDIA_ROOT=tmp),
+            mock.patch("tlc.views.results.draw_annotations") as draw,
+        ):
+            _post_json(Client(), "calculate_rf", payload)
+        self.assertEqual(
+            draw.call_args.kwargs["spot_marks"],
+            {"radius": 40.0, "circles": False, "numbers": True},
+        )
 
 
 class ResultImageLabelTests(SimpleTestCase):
@@ -1725,7 +2047,8 @@ class CalculateRfValidationTests(SimpleTestCase):
         ]
         response = self._post(payload)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([v["rf"] for v in response.json()["rf_values"]], [0.0, 1.0])
+        # Highest Rf first within a lane (contract 3).
+        self.assertEqual([v["rf"] for v in response.json()["rf_values"]], [1.0, 0.0])
 
     def test_min_above_max_is_rejected(self) -> None:
         # SI Eq. 4: the baseline must be below the solvent front.

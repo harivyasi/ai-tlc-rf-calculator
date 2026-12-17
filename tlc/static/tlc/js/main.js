@@ -15,23 +15,16 @@ import { pageUrl, state } from "./state.js";
 import { preventDefaults } from "./ui-kit.js";
 import { initTheme, toggleTheme } from "./theme.js";
 import {
-    markResultsStale,
+    applyContrast,
     refreshUI,
+    resetContrast,
+    syncMarkerControls,
     toggleHelp,
     toggleImageSource,
-    updateAnnotatedHeading,
-    updateAnnotatedHighlight,
+    togglePlateDetails,
     updateExportButtons,
 } from "./ui.js";
-import {
-    applyCrop,
-    commitChange,
-    redoEdit,
-    resetCanvas,
-    nudgeRotation,
-    setRotation,
-    undoEdit,
-} from "./canvas.js";
+import { commitChange, redoEdit, redrawCanvas, resetCanvas, undoEdit } from "./canvas.js";
 import {
     addHorizontalLine,
     addMaxLine,
@@ -41,7 +34,6 @@ import {
     cancelAnnotation,
     disableOtherActions,
     popupOpen,
-    selectPlateArea,
     submitAnnotation,
 } from "./annotations.js";
 import {
@@ -54,24 +46,31 @@ import {
 import {
     autoDetectLines,
     autoDetectSpots,
-    calculateRF,
     copyRfSummary,
-    csvToEln,
-    imageToEln,
-    rerenderResults,
+    fillInPlate,
     saveAll,
     saveCSV,
     saveImage,
+    sendToEln,
+    sendToElnAnyway,
 } from "./results.js";
-import { cleanText } from "./annotation-file.js";
+import { MAX_VISUALISATION_CHARS, cleanText } from "./annotation-file.js";
 import {
-    annotationsToEln,
+    MOBILE_PHASES,
+    STATIONARY_PHASES,
+    VISUALISATIONS,
+    fillDatalist,
+    joinVisualisation,
+    rememberEntry,
+} from "./plate-fields.js";
+import {
     discardDraft,
     handleAnnotationsFile,
     openAnnotations,
     restoreDraft,
     saveAnnotations,
 } from "./annotations-io.js";
+import { initOptimise } from "./optimise.js";
 import { handleLocalImageFile, handleLocalImageUpload, selectImageSource, triggerFileInput } from "./sources.js";
 
 // Maps the `data-action` attribute on a control to its handler. Handlers that
@@ -86,28 +85,26 @@ const ACTIONS = {
     addSpots,
     autoDetectLines,
     autoDetectSpots,
-    selectPlateArea,
-    nudgeRotation,
+    togglePlateDetails,
+    resetContrast,
     restoreDraft,
     discardDraft,
     openAnnotations,
     saveAnnotations,
-    annotationsToEln,
     addMinLine,
     addMaxLine,
     addHorizontalLine,
     addVerticalLine,
-    calculateRF,
     resetCanvas,
     undoEdit,
     redoEdit,
-    updateAnnotatedHeading,
     saveCSV,
     saveImage,
     saveAll,
     copyRfSummary,
-    csvToEln,
-    imageToEln,
+    sendToEln,
+    sendToElnAnyway,
+    fillInPlate,
     submitAnnotation,
     cancelAnnotation,
 };
@@ -123,9 +120,66 @@ function handleAction(event) {
     }
 }
 
+// The plate description: text with suggestions (the fixed lists plus the
+// user's own recent entries). Typing updates the state at once (the ELN
+// reminder and exports read it); leaving the field records the change for undo
+// and the draft and asks for fresh Rf values (the summary line includes it).
+function initPlateFields() {
+    const lists = [
+        ["mobile-phase", "mobile-phase-list", "mobilePhase", MOBILE_PHASES],
+        ["stationary-phase", "stationary-phase-list", "stationaryPhase", STATIONARY_PHASES],
+    ];
+    lists.forEach(([id, listId, key, fixed]) => {
+        fillDatalist(listId, key, fixed);
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.addEventListener("input", () => {
+            state[key] = cleanText(input.value);
+        });
+        input.addEventListener("change", () => {
+            state[key] = cleanText(input.value);
+            input.value = state[key];
+            rememberEntry(key, state[key], fixed);
+            fillDatalist(listId, key, fixed);
+            commitChange();
+        });
+    });
+
+    // Visualisation: methods ticked from the list, plus free text, joined by "; ".
+    const box = document.getElementById("visualisation-list");
+    const free = document.getElementById("visualisation-free");
+    if (!box || !free) return;
+    VISUALISATIONS.forEach(({ label, value }) => {
+        const row = document.createElement("label");
+        row.className = "check-row";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = value;
+        row.append(input, " " + label);
+        box.appendChild(row);
+    });
+    const read = () => {
+        const ticked = Array.from(box.querySelectorAll("input:checked"), (i) => i.value);
+        state.visualisation = cleanText(joinVisualisation(ticked, cleanText(free.value)), MAX_VISUALISATION_CHARS);
+        const summary = document.getElementById("visualisation-summary");
+        if (summary) summary.textContent = state.visualisation || "none";
+    };
+    fillDatalist("visualisation-recent", "visualisation", []);
+    free.addEventListener("input", read);
+    const commit = () => {
+        read();
+        rememberEntry("visualisation", cleanText(free.value));
+        fillDatalist("visualisation-recent", "visualisation", []);
+        commitChange();
+    };
+    free.addEventListener("change", commit);
+    box.addEventListener("change", commit);
+}
+
 function init() {
     state.canvas = document.getElementById("image-canvas");
     state.ctx = state.canvas.getContext("2d");
+    state.overlay = document.getElementById("overlay-canvas");
 
     // Bind all declarative controls (replaces inline onclick handlers).
     document.querySelectorAll("[data-action]").forEach((el) => {
@@ -133,34 +187,17 @@ function init() {
     });
 
     initTheme();
+    initOptimise();
 
-    // "Crop view" preference: persisted; re-applies the crop on toggle.
-    const cropToggle = document.getElementById("crop-plate");
-    if (cropToggle) {
+    // Text size and "full labels" shape the labels on the image: a change
+    // repaints it (the Rf values are not affected). Both are remembered.
+    const remember = (key, value) => {
         try {
-            cropToggle.checked = localStorage.getItem("tlc-crop-view") === "1";
+            localStorage.setItem(key, value);
         } catch (err) {
-            /* ignore */
+            /* localStorage unavailable */
         }
-        cropToggle.addEventListener("change", () => {
-            try {
-                localStorage.setItem("tlc-crop-view", cropToggle.checked ? "1" : "0");
-            } catch (err) {
-                /* ignore */
-            }
-            applyCrop();
-        });
-    }
-
-    // Text size and "full labels" shape only the saved image: a change redraws
-    // it (debounced, so typing "250" is one redraw) without a recalculation.
-    let rerenderTimer = null;
-    const scheduleRerender = () => {
-        clearTimeout(rerenderTimer);
-        rerenderTimer = setTimeout(rerenderResults, 400);
     };
-
-    // "Full labels" on the saved image: persisted.
     const fullLabels = document.getElementById("label-full");
     if (fullLabels) {
         try {
@@ -169,17 +206,10 @@ function init() {
             /* localStorage unavailable */
         }
         fullLabels.addEventListener("change", () => {
-            try {
-                localStorage.setItem("tlc-label-full", fullLabels.checked ? "1" : "0");
-            } catch (err) {
-                /* ignore */
-            }
-            scheduleRerender();
+            remember("tlc-label-full", fullLabels.checked ? "1" : "0");
+            redrawCanvas();
         });
     }
-
-    // Annotation text size (%) of the saved image: persisted. The preview keeps
-    // the plate-proportional size (canvas.js, plateFontPx).
     const textScaleInput = document.getElementById("text-scale");
     if (textScaleInput) {
         try {
@@ -189,55 +219,50 @@ function init() {
             /* localStorage unavailable */
         }
         textScaleInput.addEventListener("input", () => {
-            try {
-                localStorage.setItem("tlc-text-scale", textScaleInput.value);
-            } catch (err) {
-                /* ignore */
-            }
-            scheduleRerender();
+            remember("tlc-text-scale", textScaleInput.value);
+            redrawCanvas();
         });
     }
 
-    // Mobile and stationary phase: annotations like the marks. Typing updates
-    // the state and flags results stale at once (they are in the CSV); leaving
-    // the field records the change for undo and the draft.
-    [
-        ["mobile-phase", "mobilePhase"],
-        ["stationary-phase", "stationaryPhase"],
-    ].forEach(([id, key]) => {
-        const input = document.getElementById(id);
-        if (!input) return;
-        input.addEventListener("input", () => {
-            state[key] = cleanText(input.value);
-            markResultsStale();
-        });
-        input.addEventListener("change", () => {
-            state[key] = cleanText(input.value);
-            input.value = state[key];
+    // Spot markers: ring and number can each be switched off, one radius for
+    // all. They are recorded with the result, so a change is an edit (undo,
+    // draft); the radius is committed when the slider is released.
+    const circles = document.getElementById("marker-circles");
+    const numbers = document.getElementById("marker-numbers");
+    const radius = document.getElementById("marker-radius");
+    if (circles) {
+        circles.addEventListener("change", () => {
+            state.markers.circles = circles.checked;
+            syncMarkerControls();
             commitChange();
         });
-    });
-
-    // The highlight ring over the annotated image follows its displayed size.
-    window.addEventListener("resize", updateAnnotatedHighlight);
-    const annotatedImage = document.getElementById("annotated-image");
-    if (annotatedImage) annotatedImage.addEventListener("load", updateAnnotatedHighlight);
-
-    // Rotation: a preset, plus a fine-tune previewed live while typing.
-    const rotationPreset = document.getElementById("rotation-preset");
-    const rotationFine = document.getElementById("rotation-fine");
-    if (rotationPreset && rotationFine) {
-        // An empty or unfinished field ("", "-", "2.") reads as NaN, which
-        // setRotation treats as "keep the current angle" (Number("") is 0).
-        const typedFine = () => (rotationFine.value.trim() === "" ? NaN : Number(rotationFine.value));
-        rotationPreset.addEventListener("change", () => setRotation(Number(rotationPreset.value), typedFine()));
-        rotationFine.addEventListener("input", () => {
-            if (!Number.isFinite(typedFine())) return; // mid-typing
-            setRotation(Number(rotationPreset.value), typedFine(), false); // preview; leave the field as typed
-        });
-        // On commit (blur/Enter) the field is clamped and tidied to one decimal.
-        rotationFine.addEventListener("change", () => setRotation(Number(rotationPreset.value), typedFine()));
     }
+    if (numbers) {
+        numbers.addEventListener("change", () => {
+            state.markers.numbers = numbers.checked;
+            commitChange();
+        });
+    }
+    if (radius) {
+        radius.addEventListener("input", () => {
+            state.markers.radius = Number(radius.value);
+            syncMarkerControls();
+            redrawCanvas();
+        });
+        radius.addEventListener("change", () => commitChange());
+    }
+
+    // Contrast: view only (a CSS filter on the displayed image).
+    const contrast = document.getElementById("contrast");
+    if (contrast) contrast.addEventListener("input", applyContrast);
+
+    initPlateFields();
+
+    // The overlay (lines, markers) follows the size of its container.
+    if (window.ResizeObserver) {
+        new ResizeObserver(() => redrawCanvas()).observe(document.getElementById("canvas-container"));
+    }
+    window.addEventListener("resize", redrawCanvas);
 
     refreshUI();
 

@@ -19,6 +19,8 @@ urlpatterns = [
     path("detect-lines/", views.detect_lines, name="detect_lines"),
     # Store a local image once; later requests refer to it by name
     path("upload-image/", views.upload_image_file, name="upload_image_file"),
+    # Image Optimisation: make the working image (the plate, or the whole photo)
+    path("optimise-image/", views.optimise_image, name="optimise_image"),
     # URL for fetching and saving an image from a remote URL
     path("fetch-image/", views.fetch_and_save_image, name="fetch_image"),
     # URL for serving an image file to the client

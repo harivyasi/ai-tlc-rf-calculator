@@ -252,50 +252,21 @@ body {
     padding-bottom: 0.5rem;
     border-bottom: 1px solid var(--border);
 }
-#canvas-container { position: relative; display: flex; justify-content: center; }
-#image-canvas, #annotated-image {
+/* The plate, with a margin all round (--margin) in which lines end and their
+   edit/delete buttons sit: never over the image. The overlay canvas (lines,
+   spot markers) covers image and margin; the image canvas holds the image only,
+   so the contrast filter (a view setting) never touches the marks. */
+#canvas-container { position: relative; display: flex; justify-content: center; padding: 40px; }
+#image-canvas {
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     max-width: 100%;
     box-shadow: var(--shadow-sm);
+    /* Let pointer drags reach the canvas on touch devices (no scroll/zoom steal). */
+    touch-action: none;
+    height: auto;
 }
-#annotated-image { margin: 0 auto; }
-/* The selected table row's spot, ringed over the annotated image (ui.js) */
-.annotated-wrap { position: relative; }
-.annotated-ring {
-    position: absolute; transform: translate(-50%, -50%); pointer-events: none;
-    border: 3px solid #2f6fed; border-radius: 50%; box-shadow: 0 0 0 2px #ffffff;
-}
-#annotated-image.stale { opacity: 0.45; filter: grayscale(0.3); }
-/* Let pointer drags reach the canvas on touch devices (no scroll/zoom steal). */
-#image-canvas { touch-action: none; height: auto; }
-
-/* "Results out of date" banner + pulsing Calculate RF while stale. */
-.stale-banner {
-    display: none;
-    align-items: center;
-    gap: 0.5rem;
-    margin: 0 0 0.75rem;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.85rem;
-    color: #92400e;
-    background: #fef3c7;
-    border: 1px solid #fcd34d;
-    border-radius: var(--radius-sm);
-}
-.stale-banner.show { display: flex; }
-.stale-banner .icon { width: 16px; height: 16px; flex: none; }
-@media (prefers-color-scheme: dark) {
-    .stale-banner { color: #fde68a; background: rgba(180, 83, 9, 0.22); border-color: #b45309; }
-}
-:root[data-theme="dark"] .stale-banner {
-    color: #fde68a; background: rgba(180, 83, 9, 0.22); border-color: #b45309;
-}
-.lab-btn.pulse { animation: btn-pulse 1.4s ease-in-out infinite; }
-@keyframes btn-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 var(--green); }
-    50% { box-shadow: 0 0 0 4px rgba(34, 139, 34, 0); }
-}
+#overlay-canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
 
 .controls-panel {
     background: var(--surface);
@@ -334,12 +305,12 @@ body {
 .delete-icon {
     position: absolute;
     z-index: 20;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 15px;
+    font-size: 14px;
     line-height: 1;
     color: var(--red);
     background: var(--surface);
@@ -351,7 +322,7 @@ body {
     transition: transform 0.1s;
 }
 .delete-icon:hover { transform: translate(-50%, -50%) scale(1.15); }
-.edit-icon { color: var(--text); font-size: 13px; }
+.edit-icon { color: var(--text); font-size: 12px; }
 
 /* Line label popup */
 .popup {
@@ -489,13 +460,7 @@ body {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-@media (max-width: 1024px) {
-    .images-grid { grid-template-columns: 1fr; }
-    .controls-panel { order: -1; }
-}
 @media (max-width: 640px) {
-    body { padding: 10px; }
-    .content-wrapper { padding: 1rem; }
     .fab-container { top: auto; bottom: 1rem; right: 1rem; }
 }
 
@@ -509,9 +474,9 @@ body {
 .full-width { width: 100%; }
 #local-upload-section { margin-top: 1.25rem; }
 
-/* ===== Redesigned layout ===================================== */
+/* ===== Layout ================================================ */
 
-/* Collapsible image source */
+/* Top band: the image source and the plate description */
 .source-summary {
     display: none; align-items: center; justify-content: space-between;
     width: 100%; padding: 0.6rem 1rem;
@@ -521,16 +486,6 @@ body {
 .source-summary.shown { display: flex; }
 .source-summary-actions { display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
 .source-summary { flex-wrap: wrap; gap: 0.5rem; }
-.rotation { display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap; }
-.rotation-label { font-size: 0.85rem; font-weight: 600; }
-.rotation-nudge { padding: 0.35rem 0.5rem; }
-#rotation-preset, #rotation-fine {
-    font: inherit; font-size: 0.85rem; padding: 0.25rem 0.35rem;
-    border: 1px solid var(--border, #ccc); border-radius: 6px;
-    background: var(--surface); color: var(--text);
-}
-#rotation-fine { width: 4.5rem; }
-.rotation-unit { margin-left: -0.2rem; font-size: 0.85rem; }
 .source-summary-change {
     display: inline-flex; align-items: center; gap: 0.35rem;
     padding: 0.35rem 0.5rem; background: none; border: none; cursor: pointer;
@@ -539,37 +494,47 @@ body {
 .source-summary-change:hover { text-decoration: underline; }
 .source-summary .icon { width: 16px; height: 16px; }
 
-/* Mobile / stationary phase: shown with the summary, once an image is loaded */
-.plate-info { display: none; flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0 1rem 0.6rem; }
+/* Mobile phase / stationary phase / visualisation: shown with the summary,
+   once an image is loaded */
+.plate-info { display: none; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 1rem; padding: 0 1rem 0.6rem; }
 .source-summary.shown ~ .plate-info { display: flex; }
+.source-summary.shown ~ .plate-info.folded { display: none; }
 .plate-field { display: inline-flex; align-items: center; gap: 0.4rem; flex: 1 1 16rem; min-width: 0; font-size: 0.85rem; font-weight: 600; }
 .plate-field span { white-space: nowrap; }
-.plate-field input {
+.plate-field input[type=text] {
     flex: 1; min-width: 0; font: inherit; font-weight: 400; padding: 0.25rem 0.45rem;
     border: 1px solid var(--border, #ccc); border-radius: 6px;
     background: var(--surface); color: var(--text);
 }
+/* Visualisation: a summary line that opens the list of methods */
+.vis-field { display: block; }
+.vis-field summary { cursor: pointer; }
+.vis-summary { font-weight: 400; white-space: normal; }
+.vis-list { margin: 0.4rem 0; }
+.vis-list .check-row { margin: 0.2rem 0; font-weight: 400; }
+.vis-field > input[type=text] { width: 100%; }
 
-/* Toolbar */
+/* Toolbar: a column beside the plate */
 .toolbar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem;
-    padding: 0.7rem 0.9rem; margin-bottom: 1rem;
+    display: flex; flex-direction: column; gap: 0.7rem;
+    width: 11.5rem; padding: 0.7rem;
     background: var(--surface); border: 1px solid var(--border);
     border-radius: var(--radius); box-shadow: var(--shadow-sm);
-    position: sticky; top: 0; z-index: 50;
+    position: sticky; top: 0.5rem; align-self: start;
+    max-height: calc(100vh - 1rem); overflow-y: auto;
 }
-.tool-group { display: flex; align-items: center; gap: 0.4rem; }
-/* Two auto margins split the free space, centring undo/redo between the Labels
-   group (left) and the actions group (right) on the third ribbon. */
-.tool-group--center { margin-left: auto; }
-.tool-group--actions { margin-left: auto; }
-/* Force three fixed ribbons: Bounds / Annotate / Labels + actions. */
-.toolbar-break { flex-basis: 100%; height: 0; margin: 0; }
+.tool-group { display: flex; flex-direction: column; align-items: stretch; gap: 0.35rem; }
+.tool-group--row { flex-direction: row; flex-wrap: wrap; }
+.tool-group--row { flex-wrap: nowrap; gap: 0.25rem; }
+.tool-group--row .lab-btn { flex: 1 1 0; min-width: 0; }
 .tool-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
-/* Thin sub-divider inside a tool group (e.g. Plate/crop | Min/Max). */
-.tool-divider { align-self: stretch; width: 1px; min-height: 1.4rem; margin: 0 0.2rem; background: var(--border); }
-.toolbar .lab-btn { padding: 0.42rem 0.7rem; font-size: 0.8rem; }
+.toolbar .lab-btn { padding: 0.35rem 0.6rem; font-size: 0.8rem; justify-content: flex-start; min-height: 34px; }
+.toolbar .tool-group--row .lab-btn { justify-content: center; padding-left: 0.2rem; padding-right: 0.2rem; }
 .toolbar .lab-btn .icon { width: 15px; height: 15px; }
+.toolbar .check-row { margin: 0; }
+.toolbar .num-row input { width: 3.8rem; }
+.slider-row { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.85rem; color: var(--text-muted); }
+.slider-row input[type=range] { width: 100%; }
 .lab-btn[disabled] { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 
 /* Contextual hint */
@@ -580,22 +545,20 @@ body {
 }
 .hint.show { display: block; }
 
-/* Work area (orientation-aware) */
-.work-area { display: grid; gap: 1.25rem; align-items: start; }
-.work-area.layout-columns { grid-template-columns: 1fr 1fr; }
-.work-area.layout-rows { grid-template-columns: 1fr; }
+/* Work area: toolbar | plate | results. The plate column holds the plate at
+   its size; the results take the rest. */
+.work-area { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(16rem, 24rem); gap: 1.25rem; align-items: start; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; box-shadow: var(--shadow-sm); }
 .panel-title { margin: 0 0 0.75rem; font-size: 1rem; font-weight: 600; text-align: center; }
 /* position: relative keeps absolutely positioned content (the screen-reader
    column label) inside the scroll box instead of widening the page. */
 .table-scroll { overflow-x: auto; position: relative; }
-/* Downloads on the first row, ELN uploads (when shown) on the second. */
-.export-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-top: 1rem; }
-.export-row .lab-btn { min-width: 0; justify-content: center; }
-/* Download all + Copy Rf summary: their own row, two halves */
-.export-extra { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
+/* "Place Min and Max" / "Add spots": what the table waits for */
+.results-hint { display: none; margin: 0 0 0.75rem; color: var(--text-muted); font-size: 0.9rem; }
+.results-hint.show { display: block; }
 
-/* A saved draft for this image, offered (never restored by itself) */
+/* A saved draft for this image, offered (never restored by itself); the ELN
+   reminder looks the same */
 .draft-banner {
     display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
     flex-wrap: wrap; margin-bottom: 1rem; padding: 0.6rem 0.9rem;
@@ -634,25 +597,29 @@ body {
    displayed size (pointerCanvas). */
 .work-area > *, .panel { min-width: 0; }
 
-@media (max-width: 760px) {
-    .work-area.layout-columns { grid-template-columns: 1fr; }
-    .tool-group { flex-wrap: wrap; }
-    .toolbar { position: static; }
-    /* Reset both auto-margins together so the ribbon flows left-aligned. */
-    .tool-group--center, .tool-group--actions { margin-left: 0; }
+/* Medium width: the results go below the plate and its toolbar */
+@media (max-width: 1100px) {
+    .work-area { grid-template-columns: auto minmax(0, 1fr); }
+    .panel-result { grid-column: 1 / -1; }
 }
 
-/* Compact toolbar labels on narrow screens: swap long labels for short ones,
-   drop the group headers, and reduce Reset/Help to their icons. */
-.lbl-short { display: none; }
-@media (max-width: 480px) {
-    .toolbar .tool-label { display: none; }
-    .toolbar .lbl-full { display: none; }
-    .toolbar .lbl-short { display: inline; }
-    .toolbar .lbl-hide { display: none; }
-    /* "Annotations" does not fit a third of a phone-wide export row. */
-    .export-row .lbl-full { display: none; }
-    .export-row .lbl-short { display: inline; }
+/* Phone width: the toolbar becomes a strip above the plate, wrapping so the
+   page never scrolls sideways */
+@media (max-width: 760px) {
+    body { padding: 6px; }
+    .content-wrapper { padding: 0.6rem; }
+    .panel { padding: 0.5rem; }
+    .work-area { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+    .toolbar {
+        position: static; width: auto; max-height: none; overflow: visible;
+        flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 0.9rem;
+    }
+    .tool-group { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+    .tool-label { display: none; }
+    .toolbar .lab-btn { justify-content: center; }
+    .slider-row { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 0.3rem; }
+    .slider-row input[type=range] { width: 7rem; }
+    .panel-result { grid-column: auto; }
 }
 
 /* Results table row interactions */

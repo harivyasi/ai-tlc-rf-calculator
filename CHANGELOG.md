@@ -19,14 +19,17 @@ gives identical detection results.
   multi-stage Docker image served by Gunicorn and WhiteNoise. No database.
 - New interface in plain JavaScript modules, with no external libraries or
   CDNs (Materialize CSS and SweetAlert2 are gone): a toolbar grouped by
-  task, a collapsible image source, undo/redo, crop view (the Plate Area
-  with a 6 % margin), adjustable label size on the saved image, touch and
-  pen support, light and dark themes, and a warning when results are out of
-  date.
+  task (vertical, beside the one image), a collapsible top band with the
+  image source and the plate description, undo/redo, adjustable label size
+  on the saved image, touch and pen support, and light and dark themes.
+- One image: the annotated image is the one you work on (no separate
+  result image). Rf is calculated automatically after every change, so there
+  is no Calculate RF button and no out-of-date warning; the table shows
+  "Place Min and Max" or "Add spots" until there is something to calculate.
 - Endpoints: `/auto_detect_lines/` and `/auto_detect_spots/` become
   `POST /detect-lines/` and `POST /detect-spots/`. Suggest Spots needs the
   baseline and solvent front (`minY`, `maxY`) and searches only between them
-  (±12 px); a Plate Area also limits the x-range. Responses name the model
+  (±12 px). Responses name the model
   (file, SHA-256, export date). Candidates need a confidence of at least
   0.25, the cutoff built into `spot_best.onnx` (it returns no lower scores).
 - Suggest Spots proposes each spot once. When the model returns two boxes on
@@ -37,32 +40,54 @@ gives identical detection results.
   (`w`, `h`).
 - A spot is kept when **0 ≤ Rf ≤ 1**, tested before rounding; before, 0 and
   1 were excluded after rounding, so a spot on the baseline was dropped.
-- Calculate RF refuses a baseline at or above the solvent front, and
+- `POST /calculate_rf/` refuses a baseline at or above the solvent front, and
   positions that are not numbers, with a message.
 - Image limits: 25 MB per file (`MAX_IMAGE_MB`) and 64 megapixels
   (`MAX_IMAGE_MEGAPIXELS`), enough for phone photos of plates (13 MB, 50 MP);
   the page reads the file limit from the server. Version 1 could not process
   local images above about 1.9 MB (its request-size limit).
-- The CSV is written by the server and its columns follow the results
-  table: `spot, mixture_label (X axis), mixture_type, substance_label (Y
-  axis), substance_type, RF value`, then a seventh column, `spot source`
-  (before: `mixture_label (X axis), substance_label (Y axis), RF value`).
-  The `CHMO:0001007` line and the `Details:` line are kept; the `Details:`
-  line names the mobile phase in place of the placeholder "solvents" when
-  one is given. Rf is written
-  with two decimals, as in the table (`0.50`, before `0.5`), in the column
-  and in the `Details:` line. Labels are quoted, so a comma no longer shifts
-  the columns; cells cannot start a spreadsheet formula.
+- The CSV is written by the server. Lines starting with `#` come first
+  (measurement with the `CHMO:0001007` term, mobile and stationary phase,
+  visualisation, app version, original and working image name and SHA-256,
+  how the image was optimised, both models' file and SHA-256, UTC date), then
+  one header row (`spot, lane, lane_type, compound, compound_type, Rf,
+  source, x_px, y_px`) and one row per spot, then the Rf summary as a last
+  `# Rf summary:` line (it names the mobile phase in place of "solvents" when
+  one is given). Rf has two decimals, as in the table (`0.50`, before `0.5`).
+  Cells cannot start a spreadsheet formula; programs that skip `#` lines read
+  it as a table. Version 1 wrote `mixture_label (X axis), substance_label (Y
+  axis), RF value`.
 - Results are numbered: the number is drawn next to each spot on the
-  annotated image and is the row in the table and the CSV; rows are sorted
-  by lane label, then Rf.
+  annotated image and is the row in the table and the CSV; rows are grouped
+  by lane label (natural order, no lane last) and sorted by Rf, highest
+  first, within a lane.
 
 ### Added
 
-- **Plate Area**: a box around the plate that confines detection, with
-  lines and spots kept inside it.
-- With a Plate Area set, **Suggest Lines** searches only inside it, so a line
-  is not put on the background of an uncropped photo.
+- **Image Optimisation**: after a photo is loaded, four draggable corners
+  mark the plate; the server (`POST /optimise-image/`) cuts it out, optionally
+  straightens its perspective (otherwise turns it until the top edge is level),
+  with a margin of up to 15 %, and returns the working image used for
+  everything afterwards. Quarter-turn buttons, a live preview, **Skip**, and
+  **Back to image optimisation** (with a warning that annotations are
+  cleared). The result is recorded in the CSV, drafts and annotation files.
+- **Spot markers**: each spot is a ring with a centre dot and its number;
+  rings and numbers can be switched off and one radius sets the size. A ring
+  too small to read, or reaching another spot's centre, collapses to the dot.
+  The screen and the exported image follow the same rules.
+- **Plate description**: Mobile phase, Stationary phase and Visualisation, with
+  suggestion lists and your recent entries; sent with the calculation and
+  kept in the CSV, drafts and annotation files.
+- **Contrast** slider (viewing only; not saved or exported).
+- **Send to ELN**: one button uploads the CSV, the annotated image and the
+  annotation file, with one result message and a reminder if the plate
+  description is empty.
+- `POST /calculate_rf/` accepts `"render": false` (rows only; nothing is
+  drawn or written), `optimisation`, `plate` and `markers`; spots may carry
+  their detected box (`w`, `h`).
+- Lines are thinner (1 px per 1000 px of the image on the export, constant
+  width on screen), run out into a margin around the image, and their edit and
+  delete buttons sit there.
 - `tools/legacy_equivalence.py`: plate-by-plate comparison of detection with
   version 1 (223 plates, 4,941 spot candidates, identical).
 - Marker types: H- and V-lines get a type from a list (for example
@@ -83,10 +108,9 @@ gives identical detection results.
   decode it once. In a 1.5 GB container, eight 50 MP requests at once
   succeed.
 - Results record how they were made: a `spot source` column (manual,
-  detected, or detected then moved) and a closing `Provenance:` block in the
-  CSV with the app version, the image name and SHA-256, rotation, Plate Area,
-  mobile and stationary phase, both models' SHA-256 and the time of
-  calculation.
+  detected, or detected then moved) and the `#` metadata lines of the CSV
+  (app version, image name and SHA-256, plate description, both models'
+  SHA-256, time of calculation).
 - **Mobile phase** and **stationary phase**: two optional free-text fields
   (for example *CH/EtOAc 4:1*, *silica gel 60 F254*), kept with the
   annotations (undo, drafts, annotation files) and recorded with the result.
@@ -96,11 +120,8 @@ gives identical detection results.
   the style of Chemotion's TLC description) to paste into the ELN.
 - Clicking a results row rings its spot on the annotated image as well as on
   the plate.
-- **Rotation**: a quarter turn plus a fine-tune of up to ±45° (0.5° steps),
-  to straighten a tilted plate before annotating; Rf assumes a level
-  baseline. The browser and the server apply the same turn.
-- **Annotation files**: the annotations, with the mobile and stationary
-  phase, are exported as versioned JSON next to the CSV (download or ELN).
+- **Annotation files**: the annotations, with the plate description, marker
+  settings and optimisation, are exported as versioned JSON next to the CSV (download or ELN).
   **Open annotations** loads one back onto the same image, checked by
   SHA-256, to check or continue a result.
 - **Drafts**: annotations are kept in the browser as you work; loading the
@@ -121,8 +142,7 @@ gives identical detection results.
 - Downloads and ELN uploads share one name: the image's name, the time of
   the result and the content, as in `plate7_2026-11-16_14-32_rf.csv`,
   `..._annotated.png` and `..._annotations.json` (`tlc_plate_...` for an ELN
-  image). Undo and redo keep annotations together with the rotation they
-  were made in. An image that fails to load leaves the current work
+  image). An image that fails to load leaves the current work
   untouched, and loading the ELN image starts a clean session.
 - The detection buttons are **Suggest Lines** and **Suggest Spots**
   (version 1: *Auto Detect Lines*, *Auto Detect Spots*): they propose
@@ -133,12 +153,11 @@ gives identical detection results.
   the annotated image (version 1: both yellow on the canvas, green and red on
   the saved image), so they stay apart and visible on green fluorescent
   plates.
-- The working canvas is titled *Plate* (version 1: *Original Image*). Its
-  labels are sized from the photo like those of the annotated image; the
-  text size applies to the annotated image only, and changing it or *full
-  labels* redraws the annotated image without a recalculation.
+- The image is titled *Plate* (version 1: *Original Image*). Its labels are
+  sized from the photo like those of the annotated image; the text size
+  applies to the annotated image only.
 - README and developer docs (`docs/architecture.md`,
-  `docs/eln-integration.md`) rewritten; the in-app Help covers rotation and
+  `docs/eln-integration.md`) rewritten; the in-app Help covers the optimisation step and
   annotation files.
 
 ### Fixed

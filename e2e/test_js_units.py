@@ -9,32 +9,15 @@ without adding a Node/JS test toolchain.
 from __future__ import annotations
 
 
-def test_geometry_clamp_and_point_in_region(page, servers):
+def test_geometry_clamp(page, servers):
     page.goto(servers["new"] + "/")
     result = page.evaluate(
         """async () => {
             const g = await import('/static/tlc/js/geometry.js');
-            const R = { x: 0, y: 0, width: 10, height: 20 };
-            return {
-                clamp_below: g.clamp(-3, 0, 10),
-                clamp_above: g.clamp(99, 0, 10),
-                clamp_inside: g.clamp(4, 0, 10),
-                in_true: g.pointInRegion(5, 5, R),
-                in_edge: g.pointInRegion(10, 20, R),
-                in_false_x: g.pointInRegion(11, 5, R),
-                in_false_y: g.pointInRegion(5, 21, R),
-            };
+            return [g.clamp(-3, 0, 10), g.clamp(99, 0, 10), g.clamp(4, 0, 10)];
         }"""
     )
-    assert result == {
-        "clamp_below": 0,
-        "clamp_above": 10,
-        "clamp_inside": 4,
-        "in_true": True,
-        "in_edge": True,
-        "in_false_x": False,
-        "in_false_y": False,
-    }
+    assert result == [0, 10, 4]
 
 
 def test_is_horizontal_line_by_type(page, servers):
@@ -115,26 +98,83 @@ def test_canvas_labels_follow_the_saved_images_size_rule(page, servers):
     assert result == {"small": 15.4, "phone": 11, "big": 46.2}
 
 
-def test_crop_view_keeps_a_margin_around_the_plate_area(page, servers):
+def test_marker_rules_collapse_a_ring_that_is_unreadable_or_reaches_a_neighbour(page, servers):
+    """Item 4's rule, alone: the ring needs >= 3 dot radii on screen (dot 3 px:
+    9 px) and must not reach another spot's centre (image px)."""
     page.goto(servers["new"] + "/")
     result = page.evaluate(
         """async () => {
-            const c = await import('/static/tlc/js/canvas.js');
+            const m = await import('/static/tlc/js/markers.js');
+            // Image px throughout, as the exported image (tlc/results.py).
+            const rings = (spots, radius, shorter = 1000) =>
+                m.markerLayout(spots, radius, shorter).map((l) => l.ring);
+            const apart = [{ x: 0, y: 0 }, { x: 500, y: 0 }];
+            const close = [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 500, y: 0 }];
             return {
-                inside: c.cropRect({ x: 100, y: 100, width: 100, height: 50 }, 1, 300, 300),
-                edge: c.cropRect({ x: 0, y: 200, width: 100, height: 100 }, 2, 300, 150),
+                small: rings(apart, 8.9),
+                exact: rings(apart, 9),  // 3 dot radii of 3 px
+                big: rings(apart, 35, 4000),  // the export's dot is 12 px there: 36 needed
+                bigExact: rings(apart, 36, 4000),
+                touching: rings(close, 50),  // reaches the neighbour's centre
+                clear: rings(close, 49),
+                dots: [m.exportDotRadius(500), m.exportDotRadius(1500), m.exportDotRadius(2500),
+                       m.exportDotRadius(4000)],
+                dot: m.DOT_RADIUS_PX,
+                defaults: [m.defaultRadius(3000, 4000), m.defaultRadius(300, 300),
+                           m.defaultRadius(20, 20)],
+                range: m.radiusRange(3000, 4000),
             };
         }"""
     )
-    # 6 % of the box on each side, clipped to the canvas (the second in image
-    # px at scale factor 2: canvas box 0..50 x 100..150).
-    assert result["inside"] == {"x": 94, "y": 97, "width": 112, "height": 56}
-    assert result["edge"] == {"x": 0, "y": 97, "width": 53, "height": 53}
+    assert result == {
+        "small": [False, False],
+        "exact": [True, True],
+        "big": [False, False],
+        "bigExact": [True, True],
+        "dots": [3, 4, 8, 12],  # as Python's round: 4.5 -> 4, 7.5 -> 8
+        "touching": [False, False, True],
+        "clear": [True, True, True],
+        "dot": 3,
+        "defaults": [90, 9, 2],
+        "range": {"min": 15, "max": 300},
+    }
 
 
-def test_annotation_file_carries_plate_description_and_estimates(page, servers):
-    """Mobile/stationary phase and an estimated Min/Max survive a round trip;
-    a file without them (written before they existed) still opens."""
+def test_plate_field_lists_join_and_split_the_visualisation(page, servers):
+    page.goto(servers["new"] + "/")
+    result = page.evaluate(
+        """async () => {
+            const f = await import('/static/tlc/js/plate-fields.js');
+            const joined = f.joinVisualisation(
+                ['UV light, 254 nm', 'potassium permanganate'], ' my stain ');
+            return {
+                joined,
+                none: f.joinVisualisation([], ''),
+                split: f.splitVisualisation(joined),
+                splitFree: f.splitVisualisation('ninhydrin; a; b'),
+                empty: f.splitVisualisation(''),
+                missing: f.missingFields(
+                    { mobilePhase: 'x', stationaryPhase: ' ', visualisation: '' }),
+                fixed: [f.MOBILE_PHASES.length, f.STATIONARY_PHASES.length,
+                        f.VISUALISATIONS.length],
+            };
+        }"""
+    )
+    assert result == {
+        "joined": "UV light, 254 nm; potassium permanganate; my stain",
+        "none": "",
+        "split": {"values": ["UV light, 254 nm", "potassium permanganate"], "free": "my stain"},
+        "splitFree": {"values": ["ninhydrin"], "free": "a; b"},
+        "empty": {"values": [], "free": ""},
+        "missing": ["stationary phase", "visualisation"],
+        "fixed": [3, 3, 9],
+    }
+
+
+def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, servers):
+    """The plate block, marker settings and optimisation survive a round trip;
+    estimates too; a file without them (written before they existed) still
+    opens; one made on a rotated photo is refused."""
     page.goto(servers["new"] + "/")
     result = page.evaluate(
         """async () => {
@@ -147,34 +187,72 @@ def test_annotation_file_carries_plate_description_and_estimates(page, servers):
             state.spots = [];
             state.mobilePhase = 'CH/EtOAc 4:1';
             state.stationaryPhase = 'silica gel 60 F254';
+            state.visualisation = 'UV light, 254 nm; ninhydrin';
+            state.markers = { radius: 12, circles: false, numbers: true };
+            state.optimisation = { skip: true, originalSha256: 'ab', originalName: 'p.jpg' };
             const data = JSON.parse(f.annotationsText());
             const roundTrip = { ...data };
-            state.mobilePhase = state.stationaryPhase = '';
+            state.mobilePhase = state.stationaryPhase = state.visualisation = '';
+            state.markers = { radius: 5, circles: true, numbers: true };
+            state.optimisation = null;
             f.applyAnnotations(f.validate(roundTrip).data);
-            const restored = [state.mobilePhase, state.stationaryPhase,
+            const restored = [state.mobilePhase, state.stationaryPhase, state.visualisation,
+                              state.markers, state.optimisation.originalName,
                               state.lines.map((l) => [l.type, l.estimated])];
+            // A file without the newer blocks: top-level phases, no markers.
             const old = { ...data };
-            delete old.mobilePhase;
-            delete old.stationaryPhase;
+            delete old.plate; delete old.markers; delete old.optimisation;
+            old.mobilePhase = 'old mobile';
             old.lines = old.lines.map(({ estimated, ...rest }) => rest);
             f.applyAnnotations(f.validate(old).data);
             return {
                 version: data.version,
-                written: [data.mobilePhase, data.stationaryPhase,
+                keys: ['rotation', 'fineRotation', 'plateRegion', 'mobilePhase']
+                    .map((k) => k in data),
+                written: [data.plate, data.markers, data.optimisation.originalName,
                           data.lines.map((l) => !!l.estimated)],
                 restored,
-                old: [state.mobilePhase, state.stationaryPhase,
+                old: [state.mobilePhase, state.visualisation, state.markers.radius,
                       state.lines.map((l) => l.estimated)],
-                bad: f.validate({ ...data, mobilePhase: 5 }).error || null,
+                badPlate: f.validate({ ...data, plate: { mobilePhase: 5 } }).error || null,
+                badMarkers: f.validate({ ...data, markers: { radius: 'x' } }).error || null,
+                rotated: f.validate({ ...data, rotation: 90, fineRotation: 0 }).error || null,
+                fine: f.validate({ ...data, rotation: 0, fineRotation: 5 }).error || null,
+                zero: f.validate({ ...data, rotation: 0, fineRotation: 0 }).error || null,
                 cleaned: f.cleanText('  a\\n  b  ' + 'x'.repeat(200)).length,
             };
         }"""
     )
     assert result == {
         "version": 1,
-        "written": ["CH/EtOAc 4:1", "silica gel 60 F254", [True, False]],
-        "restored": ["CH/EtOAc 4:1", "silica gel 60 F254", [["min", True], ["max", False]]],
-        "old": ["", "", [False, False]],
-        "bad": "The annotation file has an invalid plate description.",
+        "keys": [False, False, False, False],
+        "written": [
+            {
+                "mobilePhase": "CH/EtOAc 4:1",
+                "stationaryPhase": "silica gel 60 F254",
+                "visualisation": "UV light, 254 nm; ninhydrin",
+            },
+            {"radius": 12, "circles": False, "numbers": True},
+            "p.jpg",
+            [True, False],
+        ],
+        "restored": [
+            "CH/EtOAc 4:1",
+            "silica gel 60 F254",
+            "UV light, 254 nm; ninhydrin",
+            {"radius": 12, "circles": False, "numbers": True},
+            "p.jpg",
+            [["min", True], ["max", False]],
+        ],
+        "old": ["old mobile", "", 12, [False, False]],
+        "badPlate": "The annotation file has an invalid plate description.",
+        "badMarkers": "The annotation file has invalid marker settings.",
+        "rotated": (
+            "This annotation file was made on a rotated photo and cannot be opened in this version."
+        ),
+        "fine": (
+            "This annotation file was made on a rotated photo and cannot be opened in this version."
+        ),
+        "zero": None,  # rotation 0 / fineRotation 0 (an older file) opens
         "cleaned": 100,
     }

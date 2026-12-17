@@ -1,6 +1,6 @@
 /*
- * Annotation tools: reference/label lines, spots, the plate region, the line
- * label popup, and the active-tool button highlight. Click handlers for placing
+ * Annotation tools: reference/label lines, spots, the line label popup, and
+ * the active-tool button highlight. Click handlers for placing
  * lines and spots are attached to / detached from the canvas on demand.
  */
 
@@ -8,7 +8,6 @@
 
 import { state } from "./state.js";
 import { notify } from "./ui-kit.js";
-import { pointInRegion } from "./geometry.js";
 import { commitChange, pointerCanvas, redrawCanvas } from "./canvas.js";
 
 // --- Line-type predicate (was repeated inline throughout) -----------------
@@ -24,21 +23,9 @@ export function setActiveButton(button) {
 export function disableOtherActions() {
     state.addingSpots = false;
     state.placingLine = false;
-    state.selectingRegion = false;
     state.canvas.removeEventListener("click", drawSpot);
     state.canvas.removeEventListener("click", drawLine);
 }
-
-export function selectPlateArea(event) {
-    disableOtherActions();
-    state.selectingRegion = true;
-    if (event && event.currentTarget) setActiveButton(event.currentTarget);
-    notify("Drag a box around the plate. Click once to clear.", "info");
-}
-
-// Note: the plate region is a detection ROI only. The Min (baseline) and Max
-// (solvent front) lines are experimental features inside the plate — not its
-// edges — so they are placed by the user, never derived from the plate box.
 
 function startLine(type, horizontal, event) {
     disableOtherActions();
@@ -59,19 +46,6 @@ export function drawLine(event) {
     const ox = p.x * window.scaleFactor; // original-image coordinates
     const oy = p.y * window.scaleFactor;
     const isRef = state.lineType === "min" || state.lineType === "max";
-    const r = state.plateRegion;
-
-    // With a plate area set, a line must fall inside it (horizontal on y,
-    // vertical on x). Block the click but keep the tool armed for a retry.
-    if (r) {
-        const outside = state.isHorizontal
-            ? oy < r.y || oy > r.y + r.height
-            : ox < r.x || ox > r.x + r.width;
-        if (outside) {
-            notify("Place it inside the plate area.", "warning");
-            return;
-        }
-    }
 
     // Min/Max are singletons.
     if (isRef && state.lines.some((l) => l.type === state.lineType)) {
@@ -209,7 +183,9 @@ export function addSpots(event) {
     if (event && event.currentTarget) setActiveButton(event.currentTarget);
 }
 
-export function addSpot(origX, origY, auto = false) {
+// `box` ({w, h}, working-image px) is the detected box of a model candidate; the
+// server uses its width to judge how near a V-line must be. Manual spots have none.
+export function addSpot(origX, origY, auto = false, box = null) {
     // A double click must not place two spots by hand. Detection candidates
     // are screened by their box size instead (results.js, newCandidates), so
     // that close but distinct spots are both kept.
@@ -223,7 +199,9 @@ export function addSpot(origX, origY, auto = false) {
     // `auto` marks spots proposed by Detect Spots (model candidates, as opposed
     // to spots placed by hand). This is a plain mutator — callers commit at the
     // gesture boundary (a single history entry per click / per detection batch).
-    state.spots.push({ id: Date.now() + state.spotSeq++, x: origX, y: origY, auto });
+    const spot = { id: Date.now() + state.spotSeq++, x: origX, y: origY, auto };
+    if (box && box.w > 0 && box.h > 0) Object.assign(spot, { w: box.w, h: box.h });
+    state.spots.push(spot);
     return true;
 }
 
@@ -232,10 +210,6 @@ export function drawSpot(event) {
     const p = pointerCanvas(event);
     const ox = p.x * window.scaleFactor;
     const oy = p.y * window.scaleFactor;
-    if (state.plateRegion && !pointInRegion(ox, oy, state.plateRegion)) {
-        notify("Place spots inside the plate area.", "warning");
-        return;
-    }
     if (!addSpot(ox, oy)) {
         notify("Spot already exists here.", "warning");
         return;

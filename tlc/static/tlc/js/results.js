@@ -1,27 +1,21 @@
 /*
- * Server round-trips and results: building the image payload, RF calculation
- * (and redrawing the annotated image for a new text size), candidate line and
- * spot detection, the results table (with row highlight/delete), exports
- * (downloads, one ZIP, the Rf summary) and saving image/CSV back to the ELN.
+ * Server round-trips and results: building the image payload, the automatic Rf
+ * calculation (rows only; the image and CSV are rendered when exported),
+ * candidate line and spot detection, the results table (with row
+ * highlight/delete), exports (downloads, one ZIP, the Rf summary) and sending
+ * everything to the ELN.
  */
 
 "use strict";
 
 import { elnUrl, state } from "./state.js";
 import { getCookie, hideOverlay, notify, showOverlay } from "./ui-kit.js";
-import {
-    clearResultsStale,
-    hasImage,
-    setResultsRendering,
-    textScale,
-    updateAnnotatedHeading,
-    updateAnnotatedHighlight,
-} from "./ui.js";
-import { annotationsText } from "./annotation-file.js";
+import { hasImage, readinessHint, textScale, updateExportEnabled } from "./ui.js";
+import { annotationsBlob, annotationsText, plateObject } from "./annotation-file.js";
 import { addSpot } from "./annotations.js";
 import { clamp } from "./geometry.js";
 import { commitChange, redrawCanvas } from "./canvas.js";
-import { commitHistory } from "./history.js";
+import { missingFields } from "./plate-fields.js";
 
 // --- Image payload (shared by calculate + detection) ----------------------
 // Resolves to the image fields of a request. A local image is referred to by
@@ -29,14 +23,11 @@ import { commitHistory } from "./history.js";
 // the whole image sent inline, as before.
 export function getImagePayload() {
     const extras = (payload) => {
-        payload.rotation = state.rotation; // backend re-orients to match the displayed image
-        payload.fineRotation = state.fineRotation;
         payload.textScale = textScale(); // label text-size multiplier for the saved image
         const full = document.getElementById("label-full");
         payload.labelMode = full && full.checked ? "full" : "numbers";
         // Recorded in the CSV's provenance block (how the result was made).
         payload.imageName = state.imageName || "";
-        payload.plateRegion = state.plateRegion;
         return payload;
     };
     if (state.isLocalImage) {
@@ -67,105 +58,152 @@ export function getImagePayload() {
     return Promise.resolve(extras(payload));
 }
 
-// --- RF calculation -------------------------------------------------------
-// Every calculation, and every redraw, is numbered; only the latest one's
-// reply is shown, so a slow reply never replaces a newer result.
+// --- Rf calculation ---------------------------------------------------------
+// Rf is recalculated after every change: a moment after the last one (so a
+// drag or typing is one request) the server is asked for the rows only
+// ("render": false -- no image is drawn, no file written). Every request is
+// numbered and only the latest one's reply is shown, so a slow reply never
+// replaces a newer one. The annotated image and the CSV are rendered only when
+// exported, so an export always matches the marks on screen.
+export const CALC_DELAY_MS = 300;
 let calcSeq = 0;
+let calcTimer = null;
+let calcInFlight = Promise.resolve();
 
-function calculationPayload() {
+function calculationPayload(render) {
     return getImagePayload().then((image) =>
         Object.assign(
             {
                 lines: state.lines,
                 spots: state.spots,
-                mobilePhase: state.mobilePhase,
-                stationaryPhase: state.stationaryPhase,
+                render,
+                plate: plateObject(),
+                markers: { ...state.markers },
+                optimisation: state.optimisation || undefined,
             },
             image,
         ),
     );
 }
 
-// Show a calculation's reply: table, annotated image, and fresh export state.
-// A redraw keeps the highlighted row (the rows are the same).
-function applyResult(result, keepHighlight = false) {
-    const highlighted = keepHighlight ? state.highlightedSpot : null;
-    populateTable(result.rf_values);
-    const annotated = document.getElementById("annotated-image");
-    if (result.annotated_image_url) {
-        annotated.src = result.annotated_image_url + "?t=" + Date.now();
-        updateAnnotatedHeading("annotated");
-    }
-    state.csvUrl = result.csv_url || null;
-    state.annotatedUrl = result.annotated_image_url || null;
+// The hint (or error) shown in place of the rows.
+function setResultsHint(text) {
+    const hint = document.getElementById("results-hint");
+    if (!hint) return;
+    hint.textContent = text;
+    hint.classList.toggle("show", text !== "");
+}
+
+// No rows: forget the old ones and say what is missing. Also drops any
+// calculation still on its way.
+export function clearResults() {
+    calcSeq += 1;
+    clearTimeout(calcTimer);
+    calcTimer = null;
+    state.rows = [];
+    state.rowOfSpot = new Map();
+    state.hasResults = false;
+    state.rfSummary = "";
+    state.highlightedSpot = null;
+    const tbody = document.querySelector("#values-table tbody");
+    if (tbody) tbody.innerHTML = "";
+    setResultsHint(readinessHint());
+    updateExportEnabled();
+}
+
+// Show a reply's rows: the table, and the numbers beside the spots on the image.
+// `sent` are the spots the reply was calculated for (the marks may have been
+// moved since; a moved spot keeps its number until the next reply).
+function applyRows(result, sent) {
+    const rows = result.rf_values || [];
+    state.rows = rows;
+    state.rowOfSpot = new Map();
+    sent.forEach((spot) => {
+        const row = rows.find((r) => Math.abs(r.x - spot.x) <= 1 && Math.abs(r.y - spot.y) <= 1);
+        if (row) state.rowOfSpot.set(spot.id, row);
+    });
     state.rfSummary = result.details || "";
-    state.resultsTime = new Date();
-    state.hasResults = true; // results are now current
-    clearResultsStale();
-    if (highlighted) {
-        const row = Array.from(document.querySelectorAll("#values-table tbody tr")).find(
-            (r) => Number(r.dataset.x) === highlighted.x && Number(r.dataset.y) === highlighted.y,
-        );
-        if (row) highlightSpotFromRow(row);
-    }
+    state.hasResults = rows.length > 0;
+    populateTable(rows);
+    setResultsHint(rows.length ? "" : "No spot lies between Min and Max");
+    updateExportEnabled();
+    redrawCanvas();
 }
 
-export function calculateRF() {
-    const minLine = state.lines.find((l) => l.type === "min");
-    const maxLine = state.lines.find((l) => l.type === "max");
-    if (!minLine || !maxLine) {
-        notify('Please add "min" and "max" lines before calculating RF.', "warning");
+// Ask for new rows soon; with Min, Max or spots missing there is nothing to
+// ask, so the hint shows at once.
+export function scheduleCalculation() {
+    clearTimeout(calcTimer);
+    calcTimer = null;
+    calcSeq += 1; // whatever is on its way belongs to the marks before this change
+    if (readinessHint()) {
+        clearResults();
         return;
     }
-    if (state.spots.length === 0) {
-        notify("Please add spots before calculating RF.", "warning");
-        return;
-    }
+    calcTimer = setTimeout(runCalculation, CALC_DELAY_MS);
+}
 
+export function runCalculation() {
+    clearTimeout(calcTimer);
+    calcTimer = null;
+    if (readinessHint()) {
+        clearResults();
+        return Promise.resolve();
+    }
     const seq = ++calcSeq;
-    setResultsRendering(false); // a pending redraw is superseded
-    showOverlay("Calculating RF values…");
-    calculationPayload()
+    const sent = state.spots.map((s) => ({ id: s.id, x: s.x, y: s.y }));
+    calcInFlight = calculationPayload(false)
         .then((payload) => postJson("/calculate_rf/", payload))
         .then((result) => {
-            hideOverlay();
-            if (seq !== calcSeq) return;
-            if (result.rf_values && result.rf_values.length > 0) {
-                applyResult(result);
-                notify("RF calculation complete: " + result.rf_values.length + " spot(s).", "success");
-            } else {
-                notify("No RF values calculated. Check your annotations.", "warning");
-            }
+            if (seq === calcSeq) applyRows(result, sent);
         })
         .catch((error) => {
-            hideOverlay();
+            if (seq !== calcSeq) return;
             console.error("Error calculating RF:", error);
-            notify(error.message || "Failed to calculate RF values.", "error");
+            clearResults();
+            setResultsHint(error.message || "Rf could not be calculated.");
         });
+    return calcInFlight;
 }
 
-// Text size and "full labels" change only the saved image, not the numbers:
-// redraw it from the same annotations without asking for Calculate RF. Export
-// waits for the new image. Stale results are left alone: they need Calculate
-// RF anyway, which uses the new setting. If the annotations change while the
-// redraw runs, its reply is dropped (it would show the old annotations).
-export function rerenderResults() {
-    if (!state.hasResults || state.resultsStale) return;
+// The newest rows: always asked for afresh (rows only, cheap), so an error or
+// an export that superseded an earlier request can never leave stale ones.
+// If a newer request started meanwhile, wait for that one too.
+function currentRows() {
+    const mine = runCalculation();
+    return mine.then(() => (calcInFlight === mine ? undefined : calcInFlight));
+}
+
+// Render the image and the CSV for an export, from the marks as they are now.
+// Resolves to the server's reply, or null (after telling the user why).
+export function renderForExport() {
+    const hint = readinessHint();
+    if (hint) {
+        notify(hint + " first.", "warning");
+        return Promise.resolve(null);
+    }
+    clearTimeout(calcTimer);
+    calcTimer = null;
     const seq = ++calcSeq;
-    setResultsRendering(true);
-    calculationPayload()
+    const sent = state.spots.map((s) => ({ id: s.id, x: s.x, y: s.y }));
+    showOverlay("Preparing the files…");
+    return calculationPayload(true)
         .then((payload) => postJson("/calculate_rf/", payload))
         .then((result) => {
-            if (seq !== calcSeq) return;
-            setResultsRendering(false);
-            if (!state.hasResults || state.resultsStale) return;
-            if (result.rf_values && result.rf_values.length > 0) applyResult(result, true);
+            hideOverlay();
+            if (!result.rf_values || result.rf_values.length === 0) {
+                notify("No RF values calculated. Check your annotations.", "warning");
+                return null;
+            }
+            state.resultsTime = new Date();
+            if (seq === calcSeq) applyRows(result, sent);
+            return result;
         })
         .catch((error) => {
-            if (seq !== calcSeq) return;
-            setResultsRendering(false);
-            console.error("Error redrawing the annotated image:", error);
-            notify(error.message || "Failed to update the annotated image.", "error");
+            hideOverlay();
+            console.error("Error preparing the files:", error);
+            notify(error.message || "Failed to prepare the files.", "error");
+            return null;
         });
 }
 
@@ -233,13 +271,12 @@ export function autoDetectSpots() {
         .then((payload) => {
             payload.minY = minLine.y;
             payload.maxY = maxLine.y;
-            if (state.plateRegion) payload.region = state.plateRegion;
             return postJson("/detect-spots/", payload);
         })
         .then((result) => {
             hideOverlay();
             const fresh = newCandidates(result.spots || [], state.spots);
-            fresh.forEach((s) => addSpot(s.x, s.y, true));
+            fresh.forEach((s) => addSpot(s.x, s.y, true, s));
             const added = fresh.length;
             if (added > 0) {
                 commitChange(); // one undo entry for the whole detection batch
@@ -267,16 +304,11 @@ export function autoDetectLines() {
     }
     showOverlay("Finding the baseline and solvent front…");
     getImagePayload()
-        .then((payload) => {
-            if (state.plateRegion) payload.region = state.plateRegion;
-            return postJson("/detect-lines/", payload);
-        })
+        .then((payload) => postJson("/detect-lines/", payload))
         .then((result) => {
             hideOverlay();
-            const r = state.plateRegion;
             const place = (type, y) => {
-                // Lines must stay inside a plate area, as when placed by hand.
-                const yy = r ? clamp(y, r.y, r.y + r.height) : y;
+                const yy = clamp(y, 0, state.image.naturalHeight);
                 const estimated = result.estimated === type;
                 const existing = state.lines.find((l) => l.type === type);
                 if (existing) Object.assign(existing, { y: yy, estimated });
@@ -302,8 +334,9 @@ export function autoDetectLines() {
         });
 }
 
-// Rows arrive sorted (by lane label, then Rf) and numbered by the server; the
-// number matches the one on the annotated image and in the CSV.
+// Rows arrive sorted and numbered by the server (by lane label, highest Rf
+// first within a lane); the number matches the one beside the spot on the
+// image and in the CSV.
 export function populateTable(rfValues) {
     const table = document.getElementById("values-table");
     const tbody = table.getElementsByTagName("tbody")[0];
@@ -312,7 +345,6 @@ export function populateTable(rfValues) {
     // Type columns appear only when some marker has a type.
     table.classList.toggle("no-lane-type", !rfValues.some((v) => v.solvent_type));
     table.classList.toggle("no-compound-type", !rfValues.some((v) => v.compound_type));
-    updateAnnotatedHighlight();
     rfValues.forEach((value, index) => {
         const row = tbody.insertRow();
         if (typeof value.x === "number" && typeof value.y === "number") {
@@ -358,43 +390,22 @@ function highlightSpotFromRow(row) {
     redrawCanvas();
 }
 
+// Deleting a row deletes its spot: an undoable edit, after which the rows are
+// calculated again.
 function deleteResultRow(row) {
-    if (row.dataset.x !== undefined) {
-        const rx = Number(row.dataset.x);
-        const ry = Number(row.dataset.y);
-        state.spots = state.spots.filter((s) => Math.abs(s.x - rx) > 1 || Math.abs(s.y - ry) > 1);
-        if (
-            state.highlightedSpot &&
-            Math.abs(state.highlightedSpot.x - rx) < 2 &&
-            Math.abs(state.highlightedSpot.y - ry) < 2
-        ) {
-            state.highlightedSpot = null;
-        }
-    }
-    row.remove();
-
-    // Deleting the spot is an undoable edit. If none remain, clear the results
-    // entirely; otherwise commitChange() records it and flags the results stale.
-    if (state.spots.length > 0) {
-        commitChange();
-    } else {
-        const annotated = document.getElementById("annotated-image");
-        if (annotated) annotated.removeAttribute("src");
-        state.hasResults = false;
-        state.csvUrl = null;
-        state.annotatedUrl = null;
-        clearResultsStale();
-        updateAnnotatedHeading("editing");
-        commitHistory();
-        redrawCanvas();
-    }
+    if (row.dataset.x === undefined) return; // a hint row: nothing to delete, no undo step
+    const rx = Number(row.dataset.x);
+    const ry = Number(row.dataset.y);
+    state.spots = state.spots.filter((s) => Math.abs(s.x - rx) > 1 || Math.abs(s.y - ry) > 1);
+    state.highlightedSpot = null;
+    commitChange();
 }
 
 // --- Export names -----------------------------------------------------------
 // Every exported file -- download, ELN upload, or inside the ZIP -- is named
 // after the image (its name without the extension; "tlc_plate" for an ELN
-// image), the time of the result, and what it holds, e.g.
-// "plate7_2026-11-16_14-32_rf.csv". The three files of one result share the
+// image), the time of the export, and what it holds, e.g.
+// "plate7_2026-11-16_14-32_rf.csv". The three files of one export share the
 // stem, so they sort together.
 const EXPORT_SUFFIX = { csv: "_rf.csv", image: "_annotated.png", annotations: "_annotations.json" };
 
@@ -424,102 +435,76 @@ export function downloadBlob(blob, name) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// --- CSV export -----------------------------------------------------------
-// The CSV is written by the server with the calculation (tlc/results.py), so
-// it always matches the table and the numbered image. Export is disabled while
-// results are stale, so the stored file is never out of date when used.
-export function saveCSV() {
-    if (!state.csvUrl) {
-        notify("Calculate RF values first.", "warning");
-        return;
-    }
-    const link = document.createElement("a");
-    link.href = state.csvUrl;
-    link.download = exportName("csv");
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    notify("CSV downloaded.", "success");
+function fetchBlob(url) {
+    return fetch(url).then((response) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.blob();
+    });
 }
 
-// --- Save back to the ELN -------------------------------------------------
-// Chemotion uses `attachmentName` as the file's name; without it, it names
-// the file "<app name>-<upload name>".
-// Sent cross-origin to the ELN's token URL. No CSRF header: the token is ours,
-// means nothing to the ELN, and a custom header would force a CORS preflight.
-export function postToEln(blob, name) {
-    if (!elnUrl) {
-        notify("No ELN target configured.", "warning");
-        return;
-    }
-    const formData = new FormData();
-    formData.append("file", blob, name);
-    formData.append("attachmentName", name);
-    fetch(elnUrl, { method: "POST", body: formData })
-        .then((response) => {
-            if (!response.ok) throw new Error("HTTP " + response.status);
-        })
-        .then(() => notify('Saved to ELN as "' + name + '".', "success"))
-        .catch((error) => {
-            console.error("Error saving to ELN:", error);
-            notify("Failed to save to ELN.", "error");
-        });
+// --- Downloads --------------------------------------------------------------
+// The CSV and the annotated image are written by the server when asked for
+// (tlc/results.py), so they always match the marks on screen.
+export function saveCSV() {
+    renderForExport().then((result) => {
+        if (!result) return;
+        const link = document.createElement("a");
+        link.href = result.csv_url;
+        link.download = exportName("csv");
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        notify("CSV downloaded.", "success");
+    });
 }
 
 // Download the annotated image (the server always renders PNG).
 export function saveImage() {
-    const annotated = document.getElementById("annotated-image");
-    if (!annotated || !annotated.src) {
-        notify("Calculate RF values first.", "warning");
-        return;
-    }
-    fetch(annotated.src)
-        .then((response) => {
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            return response.blob();
-        })
-        .then((blob) => {
-            downloadBlob(blob, exportName("image"));
-            notify("Annotated image downloaded.", "success");
-        })
-        .catch(() => notify("Failed to load the annotated image.", "error"));
+    renderForExport().then((result) => {
+        if (!result) return;
+        fetchBlob(result.annotated_image_url)
+            .then((blob) => {
+                downloadBlob(blob, exportName("image"));
+                notify("Annotated image downloaded.", "success");
+            })
+            .catch(() => notify("Failed to load the annotated image.", "error"));
+    });
 }
 
-// Download all three files of the result as one ZIP, built by the server from
-// the stored CSV and image plus the annotation file, which lives here.
+// Download all three files as one ZIP, built by the server from the stored CSV
+// and image plus the annotation file, which lives here.
 export function saveAll() {
-    if (!state.hasResults || !state.csvUrl || !state.annotatedUrl) {
-        notify("Calculate RF values first.", "warning");
-        return;
-    }
-    const base = exportBase();
-    fetch("/download-results/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken") },
-        body: JSON.stringify({
-            csv: state.csvUrl,
-            image: state.annotatedUrl,
-            annotations: annotationsText(),
-            name: base,
-        }),
-    })
-        .then((response) => {
-            if (response.ok) return response.blob();
-            return response
-                .json()
-                .catch(() => ({}))
-                .then((body) => {
-                    throw new Error(body.error || "HTTP " + response.status);
-                });
+    renderForExport().then((result) => {
+        if (!result) return;
+        const base = exportBase();
+        fetch("/download-results/", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken") },
+            body: JSON.stringify({
+                csv: result.csv_url,
+                image: result.annotated_image_url,
+                annotations: annotationsText(),
+                name: base,
+            }),
         })
-        .then((blob) => {
-            downloadBlob(blob, base + ".zip");
-            notify("Results downloaded (ZIP).", "success");
-        })
-        .catch((error) => {
-            console.error("Error downloading the results:", error);
-            notify(error.message || "Download failed.", "error");
-        });
+            .then((response) => {
+                if (response.ok) return response.blob();
+                return response
+                    .json()
+                    .catch(() => ({}))
+                    .then((body) => {
+                        throw new Error(body.error || "HTTP " + response.status);
+                    });
+            })
+            .then((blob) => {
+                downloadBlob(blob, base + ".zip");
+                notify("Results downloaded (ZIP).", "success");
+            })
+            .catch((error) => {
+                console.error("Error downloading the results:", error);
+                notify(error.message || "Download failed.", "error");
+            });
+    });
 }
 
 // Copy the CSV's Details sentence -- Rf values in the style of Chemotion's TLC
@@ -527,50 +512,102 @@ export function saveAll() {
 // the CSV and here); where the clipboard is unavailable (plain http, or
 // permission refused), it is shown to copy by hand.
 export function copyRfSummary() {
-    const text = state.rfSummary;
-    if (!state.hasResults || !text) {
-        notify("Calculate RF values first.", "warning");
-        return;
-    }
-    const fallback = () => notify("Could not copy. Rf summary: " + text, "warning", 15000);
-    if (!(navigator.clipboard && navigator.clipboard.writeText)) {
-        fallback();
-        return;
-    }
-    navigator.clipboard.writeText(text).then(() => notify("Rf summary copied.", "success"), fallback);
+    currentRows().then(() => {
+        const text = state.rfSummary;
+        if (!state.hasResults || !text) {
+            notify((readinessHint() || "No Rf values yet") + " first.", "warning");
+            return;
+        }
+        const fallback = () => notify("Could not copy. Rf summary: " + text, "warning", 15000);
+        if (!(navigator.clipboard && navigator.clipboard.writeText)) {
+            fallback();
+            return;
+        }
+        navigator.clipboard.writeText(text).then(() => notify("Rf summary copied.", "success"), fallback);
+    });
 }
 
-// Upload the annotated image to the ELN (re-encoded from the full-res result).
-export function imageToEln() {
-    const annotated = document.getElementById("annotated-image");
-    if (!annotated || !annotated.src) {
-        notify("Annotated image not found. Calculate RF values first.", "error");
-        return;
-    }
-    const sourceImage = new Image();
-    sourceImage.crossOrigin = "anonymous";
-    sourceImage.onload = function () {
-        const exportCanvas = document.createElement("canvas");
-        exportCanvas.width = sourceImage.naturalWidth;
-        exportCanvas.height = sourceImage.naturalHeight;
-        exportCanvas.getContext("2d").drawImage(sourceImage, 0, 0);
-        exportCanvas.toBlob((blob) => postToEln(blob, exportName("image")), "image/png");
-    };
-    sourceImage.onerror = () => notify("Failed to load annotated image.", "error");
-    sourceImage.src = annotated.src;
+// --- Send to the ELN ----------------------------------------------------------
+// Chemotion uses `attachmentName` as the file's name; without it, it names
+// the file "<app name>-<upload name>".
+// Sent cross-origin to the ELN's token URL. No CSRF header: the token is ours,
+// means nothing to the ELN, and a custom header would force a CORS preflight.
+export function postToEln(blob, name) {
+    const formData = new FormData();
+    formData.append("file", blob, name);
+    formData.append("attachmentName", name);
+    return fetch(elnUrl, { method: "POST", body: formData }).then((response) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+    });
 }
 
-// Upload the results CSV to the ELN.
-export function csvToEln() {
-    if (!state.csvUrl) {
-        notify("No CSV data to save. Calculate RF values first.", "warning");
+function hideElnReminder() {
+    const reminder = document.getElementById("eln-reminder");
+    if (reminder) reminder.hidden = true;
+}
+
+// One button sends the CSV, the annotated image and the annotation file, in
+// that order, with one message. If the plate description is incomplete, a
+// gentle reminder comes first (in the page): fill it in, or send anyway.
+export function sendToEln() {
+    if (!elnUrl) {
+        notify("No ELN target configured.", "warning");
         return;
     }
-    fetch(state.csvUrl)
-        .then((response) => {
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            return response.blob();
-        })
-        .then((blob) => postToEln(blob, exportName("csv")))
-        .catch(() => notify("Failed to load the CSV.", "error"));
+    const missing = missingFields(plateObject());
+    const reminder = document.getElementById("eln-reminder");
+    if (missing.length && reminder) {
+        document.getElementById("eln-reminder-text").textContent =
+            "The plate description is not complete (" + missing.join(", ") +
+            "). Adding it makes the result easier to understand later.";
+        reminder.hidden = false;
+        return;
+    }
+    uploadToEln();
+}
+
+export function sendToElnAnyway() {
+    hideElnReminder();
+    uploadToEln();
+}
+
+export function fillInPlate() {
+    hideElnReminder();
+    const first = ["mobile-phase", "stationary-phase", "visualisation-free"]
+        .map((id) => document.getElementById(id))
+        .find((el) => el && !el.value.trim());
+    const target = first || document.getElementById("mobile-phase");
+    if (target) {
+        const info = document.getElementById("plate-info");
+        if (info) info.classList.remove("folded");
+        target.focus();
+    }
+}
+
+async function uploadToEln() {
+    const result = await renderForExport();
+    if (!result) return;
+    const steps = [
+        ["CSV", () => fetchBlob(result.csv_url), exportName("csv")],
+        ["annotated image", () => fetchBlob(result.annotated_image_url), exportName("image")],
+        ["annotations", () => Promise.resolve(annotationsBlob()), exportName("annotations")],
+    ];
+    showOverlay("Sending to the ELN…");
+    const sent = [];
+    for (const [label, getBlob, name] of steps) {
+        try {
+            await postToEln(await getBlob(), name);
+            sent.push(label);
+        } catch (error) {
+            hideOverlay();
+            console.error("Error saving to ELN:", error);
+            notify(
+                "Sending to the ELN failed at the " + label + (sent.length ? " (sent: " + sent.join(", ") + ")" : "") + ".",
+                "error",
+            );
+            return;
+        }
+    }
+    hideOverlay();
+    notify("Sent to the ELN: CSV, annotated image and annotations.", "success");
 }

@@ -1,6 +1,5 @@
 /*
- * Canvas pointer interaction: dragging spots and lines, drawing the plate
- * region box, and deleting a spot. Uses Pointer Events so mouse, touch, and pen
+ * Canvas pointer interaction: dragging spots and lines, and deleting a spot. Uses Pointer Events so mouse, touch, and pen
  * all work through one code path; the canvas sets `touch-action: none` so touch
  * drags aren't stolen by the browser's scroll/zoom gestures.
  */
@@ -9,9 +8,9 @@
 
 import { state } from "./state.js";
 import { notify } from "./ui-kit.js";
-import { clamp, pointInRegion } from "./geometry.js";
+import { clamp } from "./geometry.js";
 import { commitChange, pointerCanvas, redrawCanvas } from "./canvas.js";
-import { deleteSpot, isHorizontalLine, setActiveButton } from "./annotations.js";
+import { deleteSpot, isHorizontalLine } from "./annotations.js";
 
 // Tap/drag tracking (module-local; not shared state).
 let downX = 0;
@@ -55,24 +54,6 @@ function deleteSpotAt(px, py) {
     return false;
 }
 
-// When a plate area is drawn/redrawn, keep annotations consistent with it:
-// reference/label lines are clamped to the new bounds (a line is still valid at
-// the edge), but spots outside are deleted (a spot is a specific location — it
-// can't be meaningfully moved to the edge).
-function confineAnnotationsToRegion(r) {
-    state.lines.forEach((line) => {
-        if (isHorizontalLine(line)) line.y = clamp(line.y, r.y, r.y + r.height);
-        else line.x = clamp(line.x, r.x, r.x + r.width);
-    });
-    const before = state.spots.length;
-    state.spots = state.spots.filter((s) => pointInRegion(s.x, s.y, r));
-    const removed = before - state.spots.length;
-    if (removed > 0) {
-        notify(`Removed ${removed} spot(s) outside the plate area.`, "info");
-    }
-    // The caller commits the region change through commitChange().
-}
-
 export function handlePointerDown(e) {
     if (e.target.classList.contains("delete-icon")) return;
     const p = pointerCanvas(e);
@@ -86,13 +67,6 @@ export function handlePointerDown(e) {
     // the next click (the post-drag guard).
     if (state.placingLine) return;
 
-    if (state.selectingRegion) {
-        state.draggingRegion = true;
-        state.regionStart = { x: p.x, y: p.y };
-        state.regionCurrent = { x: p.x, y: p.y };
-        captureCanvas(e);
-        return;
-    }
     const x = p.x;
     const y = p.y;
 
@@ -135,11 +109,6 @@ export function handlePointerMove(e) {
     if (downActive && (Math.abs(p.x - downX) > TAP_MOVE_PX || Math.abs(p.y - downY) > TAP_MOVE_PX)) {
         downMoved = true;
     }
-    if (state.draggingRegion) {
-        state.regionCurrent = { x: p.x, y: p.y };
-        redrawCanvas();
-        return;
-    }
     if (!state.isDragging) {
         // Hover feedback only makes sense for a mouse (touch/pen have no hover).
         if (e.pointerType !== "mouse") return;
@@ -152,25 +121,17 @@ export function handlePointerMove(e) {
         state.canvas.style.cursor = over ? "pointer" : "default";
         return;
     }
-    const r = state.plateRegion; // when set, dragging is confined to the plate
+    // Marks stay on the image: the pointer may leave it during a drag.
+    const maxX = state.image.naturalWidth;
+    const maxY = state.image.naturalHeight;
     if (state.draggingSpot) {
-        let nx = (p.x - state.dragOffsetX) * window.scaleFactor;
-        let ny = (p.y - state.dragOffsetY) * window.scaleFactor;
-        if (r) {
-            nx = clamp(nx, r.x, r.x + r.width);
-            ny = clamp(ny, r.y, r.y + r.height);
-        }
-        state.draggingSpot.x = nx;
-        state.draggingSpot.y = ny;
+        state.draggingSpot.x = clamp((p.x - state.dragOffsetX) * window.scaleFactor, 0, maxX);
+        state.draggingSpot.y = clamp((p.y - state.dragOffsetY) * window.scaleFactor, 0, maxY);
     } else if (state.draggingLine) {
         if (isHorizontalLine(state.draggingLine)) {
-            let ny = (p.y - state.lineDragOffsetY) * window.scaleFactor;
-            if (r) ny = clamp(ny, r.y, r.y + r.height);
-            state.draggingLine.y = ny;
+            state.draggingLine.y = clamp((p.y - state.lineDragOffsetY) * window.scaleFactor, 0, maxY);
         } else {
-            let nx = (p.x - state.lineDragOffsetX) * window.scaleFactor;
-            if (r) nx = clamp(nx, r.x, r.x + r.width);
-            state.draggingLine.x = nx;
+            state.draggingLine.x = clamp((p.x - state.lineDragOffsetX) * window.scaleFactor, 0, maxX);
         }
     }
     redrawCanvas();
@@ -181,35 +142,6 @@ export function handlePointerUp(e) {
     const isTouch = e.pointerType !== "mouse";
     const wasDrag = downMoved;
     downActive = false;
-
-    if (state.draggingRegion) {
-        state.draggingRegion = false;
-        state.selectingRegion = false;
-        setActiveButton(null);
-        const sf = window.scaleFactor || 1;
-        const x0 = Math.min(state.regionStart.x, state.regionCurrent.x);
-        const y0 = Math.min(state.regionStart.y, state.regionCurrent.y);
-        const w = Math.abs(state.regionCurrent.x - state.regionStart.x);
-        const h = Math.abs(state.regionCurrent.y - state.regionStart.y);
-        state.regionStart = null;
-        state.regionCurrent = null;
-        if (w < 5 || h < 5) {
-            state.plateRegion = null; // a click (no real drag) clears the region
-            notify("Plate area cleared.", "info");
-        } else {
-            const region = {
-                x: Math.round(x0 * sf),
-                y: Math.round(y0 * sf),
-                width: Math.round(w * sf),
-                height: Math.round(h * sf),
-            };
-            state.plateRegion = region;
-            notify("Plate area set — detection will search only inside it.", "success");
-            confineAnnotationsToRegion(region);
-        }
-        commitChange(); // region change is undoable; marks stale + re-fits crop
-        return;
-    }
 
     if (state.isDragging) {
         const moved = wasDrag && (state.draggingSpot || state.draggingLine);
@@ -249,13 +181,6 @@ export function handlePointerUp(e) {
 export function handlePointerCancel(e) {
     releaseCanvas(e);
     downActive = false;
-    if (state.draggingRegion) {
-        state.draggingRegion = false;
-        state.selectingRegion = false;
-        state.regionStart = null;
-        state.regionCurrent = null;
-        setActiveButton(null);
-    }
     if (state.isDragging) {
         state.isDragging = false;
         state.draggingSpot = null;
