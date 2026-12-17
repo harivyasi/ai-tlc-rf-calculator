@@ -50,7 +50,7 @@ gives identical detection results.
   (measurement with the `CHMO:0001007` term, mobile and stationary phase,
   visualisation, app version, original and working image name and SHA-256,
   how the image was optimised, both models' file and SHA-256, UTC date), then
-  one header row (`spot, lane, lane_type, compound, compound_type, Rf,
+  one header row (`spot, lane, compound, Rf,
   source, x_px, y_px`) and one row per spot, then the Rf summary as a last
   `# Rf summary:` line (it names the mobile phase in place of "solvents" when
   one is given). Rf has two decimals, as in the table (`0.50`, before `0.5`).
@@ -91,11 +91,19 @@ gives identical detection results.
   delete buttons sit there.
 - `tools/legacy_equivalence.py`: plate-by-plate comparison of detection with
   version 1 (223 plates, 4,941 spot candidates, identical).
-- Marker types: H- and V-lines get a type from a list (for example
-  *starting material*, *product 1*) next to the free text, and can be edited
-  after placing. The table shows lane and compound type columns; "full
-  labels" prints Rf, compound and lane on the image. Min and Max buttons hide
-  once placed; H-lines are black.
+- One label per line: a V-line has a **Lane** and an H-line a **Compound**,
+  each one text field with suggestions (the words the old type lists offered,
+  such as *starting material* or *product 1*, plus the labels you typed
+  before), and it can be edited after placing. The table and the CSV have one
+  Lane and one Compound column; "full labels" prints Rf, compound and lane on
+  the image. Min and Max buttons hide once placed; H-lines are black.
+- Label text on the plate can be dragged to a better place, double-clicked
+  (double-tapped) to edit, and hidden (select it, then Delete or its cross;
+  the edit box shows it again). Hiding leaves the line and its label in the
+  table and CSV. The saved image places and hides labels the same way, and
+  neighbouring lane labels start on different rows so they do not overlap.
+  Positions are kept in undo, drafts and annotation files; files and drafts
+  with a separate text and type open with one label (the text, else the type).
 - `POST /upload-image/`: a local image is stored once and later requests
   refer to it by name, instead of each carrying the whole image (~17 MB for a
   13 MB phone photo).

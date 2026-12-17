@@ -31,7 +31,10 @@ export const state = {
     draftOffered: false, // a saved draft is on offer (banner shown)
 
     currentLine: null, // the H/V line the label popup is open for
-    popupEdit: null, // {text, kind} before an edit, so Cancel can restore it
+    popupEdit: null, // {label, hidden} before an edit, so Cancel can restore it
+    selectedLabel: null, // id of the line whose label text is selected on the plate
+    labelBoxes: [], // where each shown label is, {line, x, y, w, h}, canvas display px
+    draggingLabel: null, // {line, startDx, startDy, px, py} while a label is dragged
     isHorizontal: true,
     lineType: "",
     addingSpots: false,

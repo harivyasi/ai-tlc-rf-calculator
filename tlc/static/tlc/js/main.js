@@ -34,6 +34,7 @@ import {
     cancelAnnotation,
     disableOtherActions,
     popupOpen,
+    setLabelHidden,
     submitAnnotation,
 } from "./annotations.js";
 import {
@@ -318,6 +319,18 @@ function init() {
             }
             disableOtherActions();
             if (popupOpen()) cancelAnnotation(); // a new line stays, unlabelled
+            if (state.selectedLabel !== null) {
+                state.selectedLabel = null;
+                redrawCanvas();
+            }
+            return;
+        }
+        // Delete hides the selected label's text (the line and label stay).
+        if ((e.key === "Delete" || e.key === "Backspace") && state.selectedLabel !== null) {
+            const tag = e.target.tagName;
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            e.preventDefault();
+            setLabelHidden(state.selectedLabel, true);
             return;
         }
         // Undo / redo (ignore while typing in the line-label input).

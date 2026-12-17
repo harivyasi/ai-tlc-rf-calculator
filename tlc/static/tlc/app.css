@@ -336,7 +336,7 @@ body {
     box-shadow: var(--shadow-lg);
     min-width: 240px;
 }
-.popup input {
+.popup input[type="text"] {
     width: 100%;
     padding: 0.6rem;
     margin-bottom: 0.75rem;
@@ -346,18 +346,9 @@ body {
     color: var(--text);
     font-family: inherit;
 }
-.popup select {
-    width: 100%;
-    padding: 0.55rem;
-    margin-bottom: 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface);
-    color: var(--text);
-    font-family: inherit;
-}
-.popup input:focus,
-.popup select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
+.popup-label { display: block; font-size: 0.8rem; margin-bottom: 0.25rem; color: var(--text-muted, inherit); }
+.popup .check-row { margin-bottom: 0.75rem; }
+.popup input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
 .popup-title { font-weight: 600; font-size: 0.85rem; margin-bottom: 0.6rem; }
 .popup-actions { display: flex; gap: 0.5rem; }
 .popup-actions .lab-btn { flex: 1; }
@@ -374,8 +365,6 @@ body {
 /* Compact: as wide as its content, not the whole panel (reviewer item 9). */
 #values-table { width: auto; border-collapse: collapse; }
 #values-table td.col-n, #values-table td.col-rf { font-variant-numeric: tabular-nums; text-align: right; }
-#values-table.no-lane-type .col-lane-type,
-#values-table.no-compound-type .col-compound-type { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 #values-table th {
     background: var(--surface-2);

@@ -117,7 +117,7 @@ class CalculateRfTests(SimpleTestCase):
         self.assertEqual(len(body["rf_values"]), 1)
         self.assertEqual(body["rf_values"][0]["rf"], 0.5)
 
-    def test_solvent_and_compound_come_from_nearest_lines(self) -> None:
+    def test_lane_and_compound_come_from_nearest_lines(self) -> None:
         payload = {
             "isLocalImage": True,
             "imageData": _png_data_url(),
@@ -125,8 +125,8 @@ class CalculateRfTests(SimpleTestCase):
             "lines": [
                 {"type": "min", "y": 200, "text": "min"},
                 {"type": "max", "y": 0, "text": "max"},
-                {"type": "vertical", "x": 150, "text": "SolventB"},
-                {"type": "horizontal", "y": 150, "text": "CompoundX"},
+                {"type": "vertical", "x": 150, "label": "SolventB"},
+                {"type": "horizontal", "y": 150, "label": "CompoundX"},
             ],
             "spots": [{"x": 150, "y": 100}],
         }
@@ -135,7 +135,7 @@ class CalculateRfTests(SimpleTestCase):
         )
         self.assertEqual(response.status_code, 200)
         value = response.json()["rf_values"][0]
-        self.assertEqual(value["solvent"], "SolventB")
+        self.assertEqual(value["lane"], "SolventB")
         self.assertEqual(value["compound"], "CompoundX")
 
     def test_unmarked_labels_default_lane_blank_compound_unknown(self) -> None:
@@ -146,8 +146,58 @@ class CalculateRfTests(SimpleTestCase):
         )
         self.assertEqual(response.status_code, 200)
         value = response.json()["rf_values"][0]
-        self.assertEqual(value["solvent"], "")
+        self.assertEqual(value["lane"], "")
         self.assertEqual(value["compound"], "Unknown")
+
+    def _rows_for(self, markers: list[dict[str, Any]]) -> Any:
+        payload = {
+            **_valid_payload(),
+            "render": False,
+            "lines": [{"type": "min", "y": 200}, {"type": "max", "y": 0}, *markers],
+            "spots": [{"x": 150, "y": 100}],
+        }
+        return self.client.post(
+            reverse("calculate_rf"), data=payload, content_type="application/json"
+        )
+
+    def test_older_requests_with_a_text_and_a_type_still_label_the_lines(self) -> None:
+        def row(*markers: dict[str, Any]) -> dict[str, Any]:
+            response = self._rows_for(list(markers))
+            self.assertEqual(response.status_code, 200)
+            return response.json()["rf_values"][0]
+
+        # The text is the label; the type is used only when there is no text.
+        both = row(
+            {"type": "vertical", "x": 150, "text": "R1", "kind": "product 1"},
+            {"type": "horizontal", "y": 100, "text": "", "kind": "reagent"},
+        )
+        self.assertEqual((both["lane"], both["compound"]), ("R1", "reagent"))
+        new = row(
+            {"type": "vertical", "x": 150, "label": "R2", "text": "old"},
+            {"type": "horizontal", "y": 100, "label": "SM"},
+        )
+        self.assertEqual((new["lane"], new["compound"]), ("R2", "SM"))
+        self.assertFalse({"solvent", "solvent_type", "compound_type"} & set(new))
+
+    def test_label_offset_and_hidden_are_validated(self) -> None:
+        line = {"type": "vertical", "x": 150, "label": "R1"}
+        good = self._rows_for([{**line, "labelOffset": {"dx": 4.5, "dy": -3}, "labelHidden": True}])
+        self.assertEqual(good.status_code, 200)
+        self.assertEqual(good.json()["rf_values"][0]["lane"], "R1")  # hiding keeps the value
+        for bad in (
+            {"labelOffset": "left"},
+            {"labelOffset": [1, 2]},
+            {"labelOffset": {"dx": 1}},
+            {"labelOffset": {"dx": "1", "dy": 2}},
+            {"labelOffset": {"dx": True, "dy": 2}},
+            {"labelOffset": {"dx": float("inf"), "dy": 2}},
+            {"labelHidden": "yes"},
+            {"labelHidden": 1},
+        ):
+            with self.subTest(bad=bad):
+                response = self._rows_for([{**line, **bad}])
+                self.assertEqual(response.status_code, 400, bad)
+                self.assertIn("label", response.json()["error"])
 
     def test_large_local_upload_is_accepted(self) -> None:
         # A multi-MB image (base64 body > Django's 2.5 MB default) must not be
@@ -1178,8 +1228,8 @@ class ProvenanceTests(SimpleTestCase):
         lines = text.splitlines()
         self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
         self.assertEqual(lines[1:3], ["# app: TLC RF Calculator 9", "# image: two lines"])
-        self.assertTrue(lines[3].startswith("spot,lane,lane_type,compound,compound_type,Rf,"))
-        self.assertEqual(lines[4], "1,,,Unknown,,0.50,detected,0.0,0.0")
+        self.assertTrue(lines[3].startswith("spot,lane,compound,Rf,source,x_px,y_px"))
+        self.assertEqual(lines[4], "1,,Unknown,0.50,detected,0.0,0.0")
         self.assertTrue(lines[-1].startswith("# Rf summary: TLC (solvents);"))
         self.assertEqual(sum(not line.startswith("#") for line in lines), 2)  # header + 1 row
 
@@ -1225,7 +1275,7 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(meta["visualisation"], "not given")
         self.assertTrue(summary.startswith("TLC (solvents); Rf (UV-Vis in nm, staining) = "))
         self.assertEqual(table[0][-2:], ["x_px", "y_px"])
-        self.assertEqual({row[7] for row in table[1:]}, {"100.0", "150.0", "200.0"})
+        self.assertEqual({row[5] for row in table[1:]}, {"100.0", "150.0", "200.0"})
 
     def test_phases_and_visualisation_are_recorded(self) -> None:
         # Free text, cleaned like marker labels; the mobile phase and the
@@ -1559,7 +1609,7 @@ class TextScaleTests(SimpleTestCase):
         self.assertEqual(_parse_text_scale(-3), 0.1)  # below floor -> clamped to 10%
 
     def test_larger_text_scale_draws_more_label_pixels(self) -> None:
-        row = {"n": 1, "x": 200, "y": 200, "rf": 0.5, "compound": "Aspirin", "solvent": "EtOAc"}
+        row = {"n": 1, "x": 200, "y": 200, "rf": 0.5, "compound": "Aspirin", "lane": "EtOAc"}
 
         def ink(scale: float) -> int:
             img = np.full((400, 400, 3), 128, dtype=np.uint8)
@@ -1571,9 +1621,9 @@ class TextScaleTests(SimpleTestCase):
         self.assertGreater(ink(3.0), ink(1.0))
 
 
-def _marker(kind_: str, pos: float, text: str = "", kind: str = "") -> dict[str, Any]:
+def _marker(kind_: str, pos: float, label: str = "") -> dict[str, Any]:
     axis = "y" if kind_ == "horizontal" else "x"
-    return {"type": kind_, axis: pos, "text": text, "kind": kind}
+    return {"type": kind_, axis: pos, "label": label}
 
 
 class ResultRowsTests(SimpleTestCase):
@@ -1595,7 +1645,7 @@ class ResultRowsTests(SimpleTestCase):
         ]
         rows = results.build_rows(spots, lanes)
         self.assertEqual(
-            [(r["n"], r["solvent"], r["rf"]) for r in rows],
+            [(r["n"], r["lane"], r["rf"]) for r in rows],
             [
                 (1, "lane 1", 0.9),
                 (2, "lane 1", 0.5),
@@ -1611,32 +1661,32 @@ class ResultRowsTests(SimpleTestCase):
             [(10, 0, 0.1), (500, 0, 0.2)],
             [_marker("vertical", 10, ""), _marker("vertical", 500, "B")],
         )
-        self.assertEqual([r["solvent"] for r in rows], ["B", ""])
+        self.assertEqual([r["lane"] for r in rows], ["B", ""])
 
     def test_one_v_line_labels_only_spots_in_its_lane(self) -> None:
         # The reported bug: one "co-spotting" line labelled all ten spots.
         spots = [(x, 100 + x % 7, 0.5) for x in (100, 104, 300, 500, 700, 900)]
         lane = [_marker("vertical", 100, "co-spotting")]
         rows = results.build_rows(spots, lane, image_width=1000)  # reach 4 % = 40 px
-        labelled = {r["x"] for r in rows if r["solvent"]}
+        labelled = {r["x"] for r in rows if r["lane"]}
         self.assertEqual(labelled, {100, 104})
         # With boxes, the reach is 0.6 x the median box width (here 20 px).
         boxed = [(x, y, rf, "detected", (30, 30)) for x, y, rf in spots]
         rows = results.build_rows(boxed, lane, image_width=1000)
-        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104})
+        self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104})
         wide = [(x, y, rf, "detected", (500, 30)) for x, y, rf in spots]  # reach 300
         rows = results.build_rows(wide, lane, image_width=1000)
-        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104, 300})
+        self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104, 300})
         wide_lane = [_marker("vertical", 300, "A")]
         rows = results.build_rows(wide, wide_lane, image_width=1000)
-        self.assertEqual({r["x"] for r in rows if r["solvent"]}, {100, 104, 300, 500})
+        self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104, 300, 500})
 
     def test_several_v_lines_use_half_the_gap_to_the_nearest_other(self) -> None:
         lanes = [_marker("vertical", 100, "A"), _marker("vertical", 200, "B")]
         rows = results.build_rows(
             [(110, 0, 0.1), (149, 0, 0.2), (151, 0, 0.3), (230, 0, 0.4), (260, 0, 0.5)], lanes
         )
-        by_x = {r["x"]: r["solvent"] for r in rows}
+        by_x = {r["x"]: r["lane"] for r in rows}
         # Gap 100: reach 50 px each side; 151 is nearest B (49 px), 260 is 60 px out.
         self.assertEqual(by_x, {110: "A", 149: "A", 151: "B", 230: "B", 260: ""})
 
@@ -1646,23 +1696,27 @@ class ResultRowsTests(SimpleTestCase):
         )
         self.assertEqual(rows[0]["compound"], "SM")
 
-    def test_types_and_unknown_compound(self) -> None:
+    def test_one_label_per_line_and_unknown_compound(self) -> None:
         markers = [
-            _marker("vertical", 0, "R1", "product 1"),
-            _marker("horizontal", 100, "", "expected product"),
-            _marker("horizontal", 500, "", ""),
+            _marker("vertical", 0, "R1"),
+            _marker("horizontal", 100, "starting material"),
+            _marker("horizontal", 500, ""),
         ]
         rows = results.build_rows([(0, 110, 0.4), (0, 490, 0.1)], markers)
-        typed, bare = sorted(rows, key=lambda r: -r["rf"])
-        self.assertEqual((typed["solvent"], typed["solvent_type"]), ("R1", "product 1"))
-        # A marker with only a type names the compound by its type column.
-        self.assertEqual((typed["compound"], typed["compound_type"]), ("", "expected product"))
-        # A marker with neither text nor type is as good as none.
-        self.assertEqual((bare["compound"], bare["compound_type"]), ("Unknown", ""))
+        named, bare = sorted(rows, key=lambda r: -r["rf"])
+        self.assertEqual((named["lane"], named["compound"]), ("R1", "starting material"))
+        # A marker with an empty label is as good as none.
+        self.assertEqual(bare["compound"], "Unknown")
+        self.assertFalse({"solvent", "solvent_type", "lane_type", "compound_type"} & set(named))
+
+    def test_a_hidden_or_moved_label_still_names_its_rows(self) -> None:
+        marker = {**_marker("vertical", 0, "R1"), "label_hidden": True, "label_offset": (5, -5)}
+        (row,) = results.build_rows([(0, 0, 0.5)], [marker])
+        self.assertEqual(row["lane"], "R1")
 
     def test_no_markers(self) -> None:
         (row,) = results.build_rows([(5, 5, 0.5)], [])
-        self.assertEqual((row["n"], row["solvent"], row["compound"]), (1, "", "Unknown"))
+        self.assertEqual((row["n"], row["lane"], row["compound"]), (1, "", "Unknown"))
 
     def test_labels_are_cleaned(self) -> None:
         self.assertEqual(results.clean_label("  a \n b  "), "a b")
@@ -1675,9 +1729,9 @@ class ResultCsvTests(SimpleTestCase):
         return results.build_rows(
             [(0, 0, 0.5), (300, 0, 0.25)],
             [
-                _marker("vertical", 0, "A, crude", "product 1"),
-                _marker("vertical", 300, '=HYPERLINK("x")', ""),
-                _marker("horizontal", 0, "SM", "starting material"),
+                _marker("vertical", 0, "A, crude"),
+                _marker("vertical", 300, '=HYPERLINK("x")'),
+                _marker("horizontal", 0, "SM"),
             ],
         )
 
@@ -1686,24 +1740,22 @@ class ResultCsvTests(SimpleTestCase):
         lines = text.split("\n")
         self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
         self.assertEqual(lines[1], "# app: x")
-        self.assertEqual(lines[2], "spot,lane,lane_type,compound,compound_type,Rf,source,x_px,y_px")
+        self.assertEqual(lines[2], "spot,lane,compound,Rf,source,x_px,y_px")
         self.assertTrue(lines[-2].startswith("# Rf summary: TLC (solvents); Rf (UV-Vis in nm"))
         self.assertEqual(lines[-1], "")
 
     def test_cells_are_quoted_and_formula_safe(self) -> None:
         _, table, _ = _read_csv(results.csv_text(self._rows()))
         header, *body = table
-        self.assertEqual(len(header), 9)
-        self.assertTrue(all(len(row) == 9 for row in body), body)
+        self.assertEqual(len(header), 7)
+        self.assertTrue(all(len(row) == 7 for row in body), body)
         by_lane = {row[1]: row for row in body}
         self.assertEqual(
             by_lane["A, crude"],
             [
                 "2",
                 "A, crude",
-                "product 1",
                 "SM",
-                "starting material",
                 "0.50",
                 "manual",
                 "0.0",
@@ -1715,7 +1767,7 @@ class ResultCsvTests(SimpleTestCase):
     def test_rf_is_written_with_two_decimals_as_in_the_table(self) -> None:
         rows = results.build_rows([(0, 0, 0.5), (100, 0, 1.0), (200, 0, 0.0)], [])
         _, table, summary = _read_csv(results.csv_text(rows))
-        self.assertEqual(sorted(row[5] for row in table[1:]), ["0.00", "0.50", "1.00"])
+        self.assertEqual(sorted(row[3] for row in table[1:]), ["0.00", "0.50", "1.00"])
         self.assertIn("0.50 (Unknown)[h", summary)
         self.assertNotIn("0.5 (", summary)
 
@@ -1787,7 +1839,7 @@ class RenderFalseTests(SimpleTestCase):
             fast = _post_json(Client(), "calculate_rf", {**payload, "render": False}).json()
             full = _post_json(Client(), "calculate_rf", payload).json()
         self.assertEqual(fast["rf_values"], full["rf_values"])
-        self.assertEqual({r["x"]: r["solvent"] for r in fast["rf_values"]}, {25: "L", 200: ""})
+        self.assertEqual({r["x"]: r["lane"] for r in fast["rf_values"]}, {25: "L", 200: ""})
 
     def test_a_missing_image_is_still_refused(self) -> None:
         payload = {**_valid_payload(), "render": False}
@@ -1813,7 +1865,7 @@ class RenderFalseTests(SimpleTestCase):
         }
         with self.settings(MEDIA_ROOT=self.tmp):
             rows = _post_json(Client(), "calculate_rf", payload).json()["rf_values"]
-        self.assertEqual({r["x"]: r["solvent"] for r in rows}, {60: "L", 200: ""})
+        self.assertEqual({r["x"]: r["lane"] for r in rows}, {60: "L", 200: ""})
 
 
 class SpotMarkTests(SimpleTestCase):
@@ -1826,7 +1878,7 @@ class SpotMarkTests(SimpleTestCase):
 
     @staticmethod
     def _row(n: int, x: float, y: float, box: float | None = None) -> dict[str, Any]:
-        return {"n": n, "x": x, "y": y, "rf": 0.5, "compound": "", "solvent": "", "box": box}
+        return {"n": n, "x": x, "y": y, "rf": 0.5, "compound": "", "lane": "", "box": box}
 
     def test_ring_is_drawn_at_the_box_radius_with_a_centre_dot(self) -> None:
         img = self._draw([self._row(1, 500, 500, box=100)], numbers=False)
@@ -1938,7 +1990,7 @@ class ResultImageLabelTests(SimpleTestCase):
             self.assertIn(results._DARK, column, y)
 
     def test_full_labels_add_text_beyond_the_number(self) -> None:
-        row = {"n": 7, "x": 100, "y": 200, "rf": 0.5, "compound": "SM", "solvent": "A"}
+        row = {"n": 7, "x": 100, "y": 200, "rf": 0.5, "compound": "SM", "lane": "A"}
 
         def ink(full: bool) -> int:
             img = np.full((400, 400, 3), 128, dtype=np.uint8)
@@ -1963,18 +2015,45 @@ class ResultImageLabelTests(SimpleTestCase):
     def test_close_lane_captions_are_staggered(self) -> None:
         img = np.full((300, 300, 3), 128, dtype=np.uint8)
         markers = [
-            {"type": "vertical", "x": 100, "text": "Lane one", "kind": ""},
-            {"type": "vertical", "x": 110, "text": "Lane two", "kind": ""},
+            {"type": "vertical", "x": 100, "label": "Lane one"},
+            {"type": "vertical", "x": 110, "label": "Lane two"},
         ]
         results.draw_annotations(img, [], min_y=250, max_y=20, markers=markers)
         # Two caption rows means ink in both bottom bands right of the lines.
         bottom, second = img[275:295, 115:200], img[253:273, 115:200]
         self.assertTrue(np.any(bottom != 128) and np.any(second != 128))
 
-    def test_marker_caption(self) -> None:
-        self.assertEqual(results.marker_caption({"text": "A", "kind": "reagent"}), "A (reagent)")
-        self.assertEqual(results.marker_caption({"text": "", "kind": "reagent"}), "reagent")
-        self.assertEqual(results.marker_caption({"text": "A", "kind": ""}), "A")
+    def _ink(self, marker: dict[str, Any]) -> np.ndarray:
+        img = np.full((300, 300, 3), 128, dtype=np.uint8)
+        results.draw_annotations(img, [], min_y=250, max_y=20, markers=[marker])
+        return np.any(img != 128, axis=2)
+
+    def test_hidden_label_draws_no_text_near_its_anchor(self) -> None:
+        shown = {"type": "vertical", "x": 100, "label": "Lane one"}
+        near = (slice(270, 300), slice(104, 200))  # right of the line, at the bottom
+        self.assertTrue(self._ink(shown)[near].any())
+        hidden = {**shown, "label_hidden": True}
+        self.assertFalse(self._ink(hidden)[near].any())
+        # the line itself is still there
+        self.assertTrue(self._ink(hidden)[:, 100].all())
+
+    def test_label_offset_moves_the_text(self) -> None:
+        base = {"type": "horizontal", "y": 100, "label": "Crude"}
+        plain = self._ink(base)
+        moved = self._ink({**base, "label_offset": (60, 80)})
+        window = (slice(0, 300), slice(0, 300))
+        self.assertTrue(plain[window].any() and moved[window].any())
+        above = (slice(85, 98), slice(0, 40))  # where the default label sits
+        self.assertTrue(plain[above].any())
+        self.assertFalse(moved[above].any())
+        below = (slice(170, 185), slice(60, 110))
+        self.assertTrue(moved[below].any())
+        self.assertFalse(plain[below].any())
+
+    def test_offset_label_stays_on_the_image(self) -> None:
+        marker = {"type": "horizontal", "y": 100, "label": "Crude", "label_offset": (9e5, 9e5)}
+        img = np.full((300, 300, 3), 128, dtype=np.uint8)
+        results.draw_annotations(img, [], min_y=250, max_y=20, markers=[marker])
 
 
 class RfEquationTests(SimpleTestCase):

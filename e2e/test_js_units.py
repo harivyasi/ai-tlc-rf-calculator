@@ -277,3 +277,104 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
         "zero": None,  # rotation 0 / fineRotation 0 (an older file) opens
         "cleaned": 100,
     }
+
+
+def test_old_files_open_with_one_label_and_new_ones_keep_position(page, servers):
+    """An older file's text and type become one label (the text, else the type);
+    only the new fields are written; offsets and hidden labels round-trip and
+    are checked."""
+    page.goto(servers["new"] + "/")
+    result = page.evaluate(
+        """async () => {
+            const { state } = await import('/static/tlc/js/state.js');
+            const f = await import('/static/tlc/js/annotation-file.js');
+            const l = await import('/static/tlc/js/labels.js');
+            const file = (lines) => ({
+                format: f.FORMAT, version: f.VERSION, lines, spots: [],
+            });
+            const old = file([
+                { type: 'min', y: 250 }, { type: 'max', y: 50 },
+                { type: 'vertical', x: 10, text: 'R1', kind: 'product 1' },
+                { type: 'vertical', x: 20, text: '', kind: 'reagent' },
+                { type: 'horizontal', y: 100, text: '  two\\n words ', kind: '' },
+                { type: 'horizontal', y: 110 },
+            ]);
+            f.applyAnnotations(f.validate(old).data);
+            const migrated = state.lines.slice(2).map((x) => [x.label, 'text' in x, 'kind' in x]);
+
+            state.lines = [
+                { id: 1, type: 'min', y: 250 }, { id: 2, type: 'max', y: 50 },
+                { id: 3, type: 'vertical', x: 10, label: 'A', labelOffset: { dx: 12.345, dy: -7 },
+                  labelHidden: true },
+                { id: 4, type: 'horizontal', y: 100, label: 'B' },
+            ];
+            const written = JSON.parse(f.annotationsText()).lines.slice(2);
+            f.applyAnnotations(f.validate(JSON.parse(f.annotationsText())).data);
+            const back = state.lines.slice(2)
+                .map((x) => [x.label, x.labelOffset || null, !!x.labelHidden]);
+
+            const withLine = (extra) => {
+                const data = file([{ type: 'vertical', x: 1, label: 'A', ...extra }]);
+                return f.validate(data).error || null;
+            };
+            return {
+                migrated, written, back,
+                badOffset: withLine({ labelOffset: { dx: 'a', dy: 1 } }),
+                badHidden: withLine({ labelHidden: 'yes' }),
+                fine: withLine({ labelOffset: { dx: 1, dy: 2 }, labelHidden: false }),
+                none: [l.lineLabel({}), l.lineLabel({ label: 'x', text: 'y' })],
+            };
+        }"""
+    )
+    assert result["migrated"] == [
+        ["R1", False, False],
+        ["reagent", False, False],
+        ["two words", False, False],
+        ["", False, False],
+    ]
+    assert result["written"] == [
+        {
+            "type": "vertical",
+            "x": 10,
+            "label": "A",
+            "labelOffset": {"dx": 12.35, "dy": -7},
+            "labelHidden": True,
+        },
+        {"type": "horizontal", "y": 100, "label": "B"},
+    ]
+    assert result["back"] == [["A", {"dx": 12.35, "dy": -7}, True], ["B", None, False]]
+    assert (
+        result["badOffset"]
+        == result["badHidden"]
+        == "The annotation file has an invalid label position."
+    )
+    assert result["fine"] is None
+    assert result["none"] == ["", "x"]
+
+
+def test_close_lane_labels_are_staggered_by_width(page, servers):
+    page.goto(servers["new"] + "/")
+    result = page.evaluate(
+        """async () => {
+            const l = await import('/static/tlc/js/labels.js');
+            const box = (left, width) => ({ left, width });
+            const rows = (...items) => l.staggerRows(items, 5);
+            return {
+                apart: rows(box(10, 30), box(100, 30)),
+                crowded: rows(box(10, 60), box(30, 60), box(50, 20)),
+                // order of the input does not matter, only position
+                shuffled: rows(box(50, 20), box(10, 60), box(30, 60)),
+                reuse: rows(box(0, 20), box(10, 20), box(40, 10)),
+                shown: [
+                    l.labelShown({ label: 'a' }),
+                    l.labelShown({ label: 'a', labelHidden: true }),
+                    l.labelShown({ label: '' }),
+                ],
+            };
+        }"""
+    )
+    assert result["apart"] == [0, 0]
+    assert result["crowded"] == [0, 1, 2]
+    assert result["shuffled"] == [2, 0, 1]
+    assert result["reuse"] == [0, 1, 0]  # the first row is free again by x=40
+    assert result["shown"] == [True, False, False]

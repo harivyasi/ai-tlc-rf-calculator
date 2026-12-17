@@ -52,9 +52,12 @@ Spots outside that range are left out.
    read, or one that would reach another spot's centre, is drawn as the dot
    alone.
 6. **(Optional) Label lanes and compounds.** **V-Line** marks a lane and
-   **H-Line** a compound. Pick a type from the list (for example *starting
-   material* or *product 1*), type a label, or both. The ✎ beside a marker
-   edits it later. A V-line labels only the spots in its lane (those closer to
+   **H-Line** a compound. Each has one label: type it or pick a
+   suggestion (for example *starting material* or *product 1*). The ✎ beside a
+   marker edits it later. Drag a label on the plate to move it (useful when
+   neighbouring lane labels crowd each other), double-click it to edit it, and
+   select it and press Delete (or its ×) to hide the text; the edit box shows
+   it again. The line and its label stay in the table and CSV. A V-line labels only the spots in its lane (those closer to
    it than half the distance to the next V-line; with a single V-line, those
    within about a spot's width); other spots are left in no lane. A spot takes
    the nearest compound marker, or shows "Unknown" when there is none.
@@ -93,7 +96,7 @@ Spots outside that range are left out.
   measurement, mobile and stationary phase, visualisation, app version, the
   photo's name and checksum, the working image's checksum, how it was
   optimised, the two models and the time of calculation. Then one header row
-  and one row per spot (spot, lane, lane type, compound, compound type, Rf,
+  and one row per spot (spot, lane, compound, Rf,
   source, x and y in working-image pixels), and last a `# Rf summary:` line,
   with the mobile phase in place of "solvents" when given. Programs that skip
   `#` lines (for example pandas with `comment="#"`) read it as a table.

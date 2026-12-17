@@ -273,10 +273,8 @@
                         <thead>
                             <tr>
                                 <th class="col-n" title="Number shown next to the spot on the image">#</th>
-                                <th>Lane (V)</th>
-                                <th class="col-lane-type">Lane type</th>
-                                <th>Compound (H)</th>
-                                <th class="col-compound-type">Compound type</th>
+                                <th>Lane</th>
+                                <th>Compound</th>
                                 <th class="col-rf">Rf</th>
                                 <th><span class="sr-only">Delete</span></th>
                             </tr>
@@ -313,8 +311,12 @@
                         Max — or <span class="highlight">Add Spots</span> to mark spots. Review and adjust, and
                         add any spot it missed.</li>
                     <li>Optionally add <span class="highlight">V-Line</span> (lane) and
-                        <span class="highlight">H-Line</span> (compound) markers. Pick a type from the list, add
-                        free text, or both; click the <strong>&#x270E;</strong> beside a marker to change it later.
+                        <span class="highlight">H-Line</span> (compound) markers. Each has one label: type
+                        it or pick a suggestion (such as “starting material”); click the
+                        <strong>&#x270E;</strong> beside a marker to change it later. Drag a label to move it
+                        (for example when lane labels crowd each other), double-click it to edit it, and
+                        select it and press <strong>Delete</strong> (or its <strong>&times;</strong>) to hide
+                        its text; the edit box shows it again.
                         Each spot is assigned to a compound marker (the nearest) and to the lane marker it lies
                         in. An unlabelled lane is left blank; an unmarked compound shows as “Unknown”.</li>
                     <li>The <strong>Rf values update by themselves</strong> after every change. When they look
@@ -353,8 +355,12 @@
     <!-- Line label popup -->
     <div id="line-popup" class="popup" role="dialog" aria-labelledby="line-popup-title">
         <div id="line-popup-title" class="popup-title">Label</div>
-        <select id="line-kind" aria-label="Type"></select>
-        <input type="text" id="line-text" placeholder="Label (optional), e.g. compound name" aria-label="Label" maxlength="100">
+        <label id="line-label-name" class="popup-label" for="line-label">Label</label>
+        <input type="text" id="line-label" list="line-label-list" autocomplete="off" maxlength="100" placeholder="Label (optional)">
+        <datalist id="line-label-list"></datalist>
+        <label class="check-row" title="Draw the label text on the plate and the saved image. The line and the label stay in the table and CSV either way.">
+            <input type="checkbox" id="line-label-show" checked> Show label on plate
+        </label>
         <div class="popup-actions">
             <button class="lab-btn btn-lab-outline" data-action="cancelAnnotation">Cancel</button>
             <button class="lab-btn btn-lab-primary" data-action="submitAnnotation">Submit</button>

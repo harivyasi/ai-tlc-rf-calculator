@@ -1,5 +1,6 @@
 /*
- * Annotation tools: reference/label lines, spots, the line label popup, and
+ * Annotation tools: reference/label lines, spots, the line label popup (one
+ * label per line, with suggestions), hiding and showing a label, and
  * the active-tool button highlight. Click handlers for placing
  * lines and spots are attached to / detached from the canvas on demand.
  */
@@ -9,6 +10,9 @@
 import { state } from "./state.js";
 import { notify } from "./ui-kit.js";
 import { commitChange, pointerCanvas, redrawCanvas } from "./canvas.js";
+import { cleanText } from "./annotation-file.js";
+import { labelField } from "./labels.js";
+import { fillDatalist, rememberEntry } from "./plate-fields.js";
 
 // --- Line-type predicate (was repeated inline throughout) -----------------
 export function isHorizontalLine(line) {
@@ -56,8 +60,8 @@ export function drawLine(event) {
     }
 
     state.currentLine = state.isHorizontal
-        ? { id: Date.now(), type: state.lineType, y: oy, text: isRef ? state.lineType : "", kind: "" }
-        : { id: Date.now(), type: state.lineType, x: ox, text: "", kind: "" };
+        ? { id: Date.now(), type: state.lineType, y: oy, label: "" }
+        : { id: Date.now(), type: state.lineType, x: ox, label: "" };
     state.lines.push(state.currentLine);
     state.canvas.removeEventListener("click", drawLine);
     state.placingLine = false;
@@ -70,56 +74,35 @@ export function drawLine(event) {
     }
 }
 
-// Marker types offered in the label popup, by line direction (reviewer
-// request). Mirrored in tlc/results.py. Free text stays available alongside.
-export const LABEL_TYPES = {
-    horizontal: ["starting material", "expected product", "confirmed product", "by-product", "reagent"],
-    vertical: ["starting material", "product 1", "product 2", "by-product", "reagent"],
-};
-
-// How a marker is captioned on the canvas and the saved image.
-export function markerCaption(line) {
-    const text = line.text || "";
-    const kind = line.kind || "";
-    if (text && kind) return text + " (" + kind + ")";
-    return text || kind;
-}
-
-// The popup labels a new H/V line or edits an existing one. For an edit, the
-// previous label is kept so Cancel can restore it.
+// The popup labels a new H/V line or edits an existing one: one text field
+// (Lane for a V-line, Compound for an H-line) with suggestions, and a switch
+// for showing the text on the plate. For an edit, the previous values are kept
+// so Cancel can restore them.
 function showPopup(x, y, line, editing) {
     const popup = document.getElementById("line-popup");
-    const input = document.getElementById("line-text");
-    const select = document.getElementById("line-kind");
+    const input = document.getElementById("line-label");
     state.currentLine = line;
-    state.popupEdit = editing ? { text: line.text || "", kind: line.kind || "" } : null;
+    state.popupEdit = editing ? { label: line.label || "", hidden: !!line.labelHidden } : null;
 
-    select.innerHTML = "";
-    const none = document.createElement("option");
-    none.value = "";
-    none.textContent = "— type (optional) —";
-    select.appendChild(none);
-    (LABEL_TYPES[line.type] || []).forEach((kind) => {
-        const option = document.createElement("option");
-        option.value = kind;
-        option.textContent = kind;
-        select.appendChild(option);
-    });
-    select.value = line.kind || "";
-    input.value = line.text || "";
+    const { name, field, fixed } = labelField(line);
+    fillDatalist("line-label-list", field, fixed);
+    input.value = line.label || "";
+    input.placeholder = name + " (optional)";
+    document.getElementById("line-label-name").textContent = name;
+    document.getElementById("line-label-show").checked = !line.labelHidden;
     document.getElementById("line-popup-title").textContent =
         (editing ? "Edit " : "Label ") + (line.type === "vertical" ? "lane (V-Line)" : "compound (H-Line)");
 
     popup.style.left = x + "px";
     popup.style.top = y + "px";
     popup.style.display = "block";
-    setTimeout(() => select.focus(), 50);
+    setTimeout(() => input.focus(), 50);
 }
 
 export function hidePopup() {
     const popup = document.getElementById("line-popup");
     if (popup) popup.style.display = "none";
-    const input = document.getElementById("line-text");
+    const input = document.getElementById("line-label");
     if (input) input.value = "";
     state.currentLine = null;
     state.popupEdit = null;
@@ -133,11 +116,13 @@ export function popupOpen() {
 export function submitAnnotation() {
     const line = state.currentLine;
     if (line) {
-        line.text = document.getElementById("line-text").value.trim();
-        line.kind = document.getElementById("line-kind").value;
+        const { field, fixed } = labelField(line);
+        line.label = cleanText(document.getElementById("line-label").value);
+        line.labelHidden = !document.getElementById("line-label-show").checked;
+        rememberEntry(field, line.label, fixed);
     }
     const edit = state.popupEdit;
-    const changed = !edit || !line || edit.text !== line.text || edit.kind !== line.kind;
+    const changed = !edit || !line || edit.label !== line.label || edit.hidden !== line.labelHidden;
     hidePopup();
     if (changed) commitChange(); // a new line, or a changed label
     else redrawCanvas();
@@ -167,7 +152,18 @@ export function deleteLine(id) {
     if (state.lines[index].deleteIcon) state.lines[index].deleteIcon.remove();
     // If the annotation popup is open for this line, close it too.
     if (state.currentLine && state.currentLine.id === id) hidePopup();
+    if (state.selectedLabel === id) state.selectedLabel = null;
     state.lines.splice(index, 1);
+    commitChange();
+}
+
+// Hide or show a line's label text on the plate. The line and its label stay
+// (table and CSV are unaffected); the edit popup has the switch to show it again.
+export function setLabelHidden(id, hidden) {
+    const line = state.lines.find((l) => l.id === id);
+    if (!line || !!line.labelHidden === hidden) return;
+    line.labelHidden = hidden;
+    if (hidden && state.selectedLabel === id) state.selectedLabel = null;
     commitChange();
 }
 

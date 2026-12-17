@@ -1,7 +1,8 @@
 /*
  * The annotation file: everything needed to redo or check a result -- the
  * working image's identity, how it was optimised, the plate description,
- * Min/Max, markers with their labels and types, how spots are drawn, and each
+ * Min/Max, markers with their one label (and where it is moved to, or that it
+ * is hidden), how spots are drawn, and each
  * spot with how it was placed -- as one versioned JSON.
  *
  * One format, three uses:
@@ -17,7 +18,9 @@
  * stationaryPhase, visualisation} (free text; older files had the first two at
  * the top level), `markers` {radius, circles, dots, numbers}, `optimisation` (what
  * the optimisation step made of the photo), and `estimated` on a Min or Max
- * line that Suggest Lines guessed and nobody has moved yet. Rotation and the
+ * line that Suggest Lines guessed and nobody has moved yet, and a marker's
+ * `labelOffset` {dx, dy} (working-image px) and `labelHidden`. Older files gave
+ * a marker a `text` and a type (`kind`); they open with one label. Rotation and the
  * Plate Area of earlier files are gone with the working image: a file made on a
  * rotated photo cannot be opened, as its coordinates are in a frame that is no
  * longer there.
@@ -26,6 +29,7 @@
 "use strict";
 
 import { state } from "./state.js";
+import { labelOffset, lineLabel } from "./labels.js";
 
 export const FORMAT = "tlc-rf-annotations";
 export const VERSION = 1;
@@ -75,8 +79,10 @@ export function serialize() {
         if (line.type === "vertical") out.x = round(line.x);
         else out.y = round(line.y);
         if (line.type === "horizontal" || line.type === "vertical") {
-            out.text = line.text || "";
-            out.kind = line.kind || "";
+            out.label = line.label || "";
+            const o = labelOffset(line);
+            if (o.dx || o.dy) out.labelOffset = { dx: round(o.dx), dy: round(o.dy) };
+            if (line.labelHidden) out.labelHidden = true;
         } else if (line.estimated) {
             out.estimated = true;
         }
@@ -125,6 +131,13 @@ export function validate(data) {
         const axis = line && line.type === "vertical" ? "x" : "y";
         if (!line || !types.includes(line.type) || !finite(line[axis])) {
             return { error: "The annotation file has an invalid line." };
+        }
+        const o = line.labelOffset;
+        if (
+            (o !== undefined && !(o && typeof o === "object" && finite(o.dx) && finite(o.dy))) ||
+            (line.labelHidden !== undefined && typeof line.labelHidden !== "boolean")
+        ) {
+            return { error: "The annotation file has an invalid label position." };
         }
     }
     if (data.lines.filter((l) => l.type === "min").length > 1 || data.lines.filter((l) => l.type === "max").length > 1) {
@@ -178,15 +191,16 @@ export function imageMatch(data) {
 export function applyAnnotations(data) {
     let id = Date.now();
     state.lines = data.lines.map((line) => {
-        const out = { id: id++, type: line.type, kind: "" };
+        const out = { id: id++, type: line.type };
         if (line.type === "vertical") out.x = line.x;
         else out.y = line.y;
         if (line.type === "min" || line.type === "max") {
-            out.text = line.type;
             out.estimated = line.estimated === true;
         } else {
-            out.text = typeof line.text === "string" ? line.text : "";
-            out.kind = typeof line.kind === "string" ? line.kind : "";
+            // One label; files that kept a text and a type read as before.
+            out.label = lineLabel(line);
+            if (line.labelOffset) out.labelOffset = labelOffset(line);
+            if (line.labelHidden === true) out.labelHidden = true;
         }
         return out;
     });

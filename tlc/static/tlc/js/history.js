@@ -22,8 +22,9 @@ function snapshot() {
             type: l.type,
             x: l.x,
             y: l.y,
-            text: l.text,
-            kind: l.kind || "",
+            label: l.label || "",
+            labelOffset: l.labelOffset ? { ...l.labelOffset } : undefined,
+            labelHidden: !!l.labelHidden,
             estimated: !!l.estimated,
         })),
         spots: state.spots.map((s) => ({

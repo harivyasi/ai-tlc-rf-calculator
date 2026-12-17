@@ -233,13 +233,15 @@ candidates (x, y, confidence) (§7).
   nearest other V-line; with one V-line, closer than 0.6 x the median detected
   box width (spots may send `w`/`h`), else 4 % of the image width. Other spots
   have a blank lane (before, one V-line labelled every spot on the plate).
-  Markers carry free text and a type from a list.
+  Each marker has one label (free text; the popup suggests words such as
+  "starting material"). Requests from older files may still send `text` and
+  `kind`: the text is the label, the type only when there is no text.
 - **Order and numbers:** rows sorted by lane label (natural order, unlabelled
   last), then Rf highest first, then x; numbered 1..n across lanes. The number
   is drawn next to each spot; "full labels" adds Rf, compound and lane.
 - **Annotated image** (SI 8.2): drawn on the full-resolution image: Min
   (yellow) and Max (magenta) on a dark outline, H-lines (black), V-lines (blue,
-  captions staggered), on white halos; lines are 1 px per 1000 px of the
+  labels staggered), on white halos; lines are 1 px per 1000 px of the
   shorter side (at least 1). Each spot is a ring, a centre dot and its number
   (`markers`: `radius` px, `circles`, `dots`, `numbers`). The ring radius is
   `markers.radius`, else half the detected box, else 1.5 % of the shorter
@@ -250,7 +252,7 @@ candidates (x, y, confidence) (§7).
   stationary phase, visualisation, app version, original and working image
   name and SHA-256, optimisation, spot markers, both
   models' file and SHA-256, UTC date), one header row (`spot`, `lane`,
-  `lane_type`, `compound`, `compound_type`, `Rf`, `source`, `x_px`, `y_px`;
+  `compound`, `Rf`, `source`, `x_px`, `y_px`;
   Rf two decimals, px of the working image, one decimal), a row per spot, and
   the Rf summary as a last `# Rf summary:` line. Cells are guarded against
   spreadsheet formulas. pandas reads it with `comment="#"`. Chemotion stores
@@ -272,8 +274,11 @@ redo a result: the working image's name and SHA-256, `optimisation` (how it was
 made from the photo), the plate description (`plate`: mobile phase, stationary
 phase, visualisation), `markers` (`radius`, `circles`, `dots`, `numbers`), Min/Max (with
 `estimated` while a line is a guess), the other marker lines and the spots with
-their source. The plate description, markers, optimisation and `estimated` are
-optional, so an older file still opens and the version stays 1. It is exported next to the CSV (download or ELN),
+their source. A marker line carries one `label`, and optionally `labelOffset`
+(`{dx, dy}`, working-image px, from the default place) and `labelHidden`; files
+written before this had `text` and `kind`, read as one label (the text, else
+the type). The plate description, markers, optimisation, label position and
+`estimated` are optional, so an older file still opens and the version stays 1. It is exported next to the CSV (download or ELN),
 opened back onto the same image (checked by SHA-256, refused for another),
 and kept in `localStorage` after every change as a draft keyed by the image
 hash. A draft is only ever *offered* (Restore / Discard), never restored by
@@ -373,8 +378,9 @@ Loaded as `<script type="module" src="js/main.js">`. Leaf → entry:
 | `plate-fields.js` | Plate description fields: suggestion lists, recent entries, visualisation join/split. |
 | `optimise.js` | The Image Optimisation screen: corner handles, preview, proceed/skip, back. |
 | `canvas.js` | Draw/redraw (lines out into a margin, markers, label size `plateFontPx`, estimated lines dashed), contrast, `pointerCanvas`, reset, `commitChange`, undo/redo. |
-| `annotations.js` | Line/spot tools, label popup (type list + text), edit, delete. |
-| `interaction.js` | Pointer drag, double-click(-tap) delete, drag clamping. |
+| `annotations.js` | Line/spot tools, label popup (one input with a suggestion list, and a show switch), edit, delete, hide/show label. |
+| `labels.js` | One label per line: suggestions, reading older text + type, label offset, default row of V-line labels. |
+| `interaction.js` | Pointer drag (spots, lines, label text), double-click(-tap) delete spot or edit label, drag clamping. |
 | `results.js` | Image payload, detection requests, automatic Rf requests, results table, export names, downloads, Download all, Copy Rf summary, Send to ELN. |
 | `annotation-file.js` | The annotation JSON: serialise, validate, apply; image SHA-256. |
 | `drafts.js` | Drafts in `localStorage`, keyed by image hash. |
@@ -406,14 +412,14 @@ function declaration. Shared mutable state lives on `state`.
 
 ## 6. Testing
 
-- **Unit** (`tlc/tests.py`, 179): Rf equations and validation, detection and
+- **Unit** (`tlc/tests.py`, 209): Rf equations and validation, detection and
   line assignment (model calls stubbed where needed), model loading, results
   rows, CSV and provenance (with mobile and stationary phase), the annotated
   image, the results ZIP, image checks and EXIF, upload/fetch,
   admission and cache, media pruning, security helpers, settings derivation,
   `SECRET_KEY`.
-- **E2E** (`e2e/test_regression.py`, Playwright + Chromium, 84): drives the
-  real UI: the Rf flow, detection, estimated lines, labels and types,
+- **E2E** (`e2e/test_regression.py`, Playwright + Chromium, 85): drives the
+  real UI: the Rf flow, detection, estimated lines, labels (one per line, moved, hidden),
   numbering, CSV, export names, Download all, Copy Rf summary, Send to ELN,
   annotation files and drafts, plate description, markers, contrast, touch,
   phone width, automatic Rf, undo/redo. `e2e/test_optimise.py` drives the

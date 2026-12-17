@@ -24,7 +24,8 @@ import {
     syncPlateInfo,
     textScale,
 } from "./ui.js";
-import { deleteLine, editLine, isHorizontalLine, markerCaption, setActiveButton } from "./annotations.js";
+import { deleteLine, editLine, isHorizontalLine, setActiveButton, setLabelHidden } from "./annotations.js";
+import { labelOffset, labelShown, staggerRows } from "./labels.js";
 import { deleteDraft, saveDraft } from "./drafts.js";
 import { commitHistory, redoHistory, resetHistory, undoHistory } from "./history.js";
 import { DOT_RADIUS_PX, defaultRadius, markerLayout, spotParts } from "./markers.js";
@@ -86,13 +87,28 @@ export function plateFontPx(width, height, scaleFactor) {
 }
 
 // How a line is captioned: Min/Max as on the saved image, marked while they
-// are only an estimate; markers by their label.
+// are only an estimate; markers by their one label (unless it is hidden).
 function lineCaption(line) {
     if (line.type === "min" || line.type === "max") {
         const name = line.type === "min" ? "Min" : "Max";
         return line.estimated ? name + " (estimate)" : name;
     }
-    return markerCaption(line);
+    return labelShown(line) ? line.label : "";
+}
+
+const LABEL_GAP_PX = 5; // between a V-line and its label, and between staggered labels
+
+// Default rows of the V-line labels (so neighbours do not overlap), by line id.
+// A label the user has moved keeps its default row, so moving one does not
+// shift the others. Same rule as the saved image.
+function labelRows(ctx, m) {
+    const lanes = state.lines.filter((l) => l.type === "vertical" && labelShown(l));
+    const items = lanes.map((l) => ({
+        left: m.left + l.x * m.kx + LABEL_GAP_PX,
+        width: ctx.measureText(l.label).width,
+    }));
+    const rows = staggerRows(items, LABEL_GAP_PX);
+    return new Map(lanes.map((l, i) => [l.id, rows[i]]));
 }
 
 // Where the image sits in the container (screen px, relative to it) and how
@@ -157,6 +173,9 @@ export function redrawCanvas() {
     // Lines run across the image and out into the margin; each type has its own
     // colour so Min and Max are told apart. An estimated Min or Max (Suggest
     // Lines found only the other) is dashed until it is moved.
+    const rows = labelRows(ctx, m);
+    const rowGap = fontPx * 1.25;
+    state.labelBoxes = [];
     state.lines.forEach((line) => {
         const { color, halo } = lineStyle(line);
         const caption = lineCaption(line);
@@ -167,7 +186,17 @@ export function redrawCanvas() {
         } else {
             // Label at the bottom (the buttons sit at the top end).
             const x = m.left + line.x * m.kx;
-            [from, to, at] = [[x, m.top - MARGIN_PX], [x, m.top + m.h + MARGIN_PX], [x + 5, m.top + m.h - 6]];
+            const up = (rows.get(line.id) || 0) * rowGap;
+            [from, to, at] = [
+                [x, m.top - MARGIN_PX],
+                [x, m.top + m.h + MARGIN_PX],
+                [x + LABEL_GAP_PX, m.top + m.h - 6 - up],
+            ];
+        }
+        if (line.type === "horizontal" || line.type === "vertical") {
+            // The user's offset (image px) moves the label from its default place.
+            const o = labelOffset(line);
+            at = [at[0] + o.dx * m.kx, at[1] + o.dy * m.ky];
         }
         const stroke = (style, width, dash) => {
             ctx.save();
@@ -183,12 +212,29 @@ export function redrawCanvas() {
         const dash = line.estimated ? [8, 6] : [];
         if (halo) stroke(halo, HALO_PX, dash);
         stroke(color, LINE_PX, dash);
-        if (caption) outlinedText(ctx, caption, at[0], at[1], color, halo || "rgba(255,255,255,0.85)", Math.max(3, fontPx / 5));
+        if (caption) {
+            outlinedText(ctx, caption, at[0], at[1], color, halo || "rgba(255,255,255,0.85)", Math.max(3, fontPx / 5));
+            if (line.type === "horizontal" || line.type === "vertical") {
+                const box = { line, x: at[0], y: at[1] - fontPx, w: ctx.measureText(caption).width, h: fontPx * 1.25 };
+                state.labelBoxes.push(box);
+                if (state.selectedLabel === line.id) drawSelection(ctx, box);
+            }
+        }
     });
 
     drawSpots(ctx, m, fontPx);
     placeLineButtons(m);
     refreshUI();
+}
+
+// A dashed frame round the selected label.
+function drawSelection(ctx, box) {
+    ctx.save();
+    ctx.strokeStyle = "#2f6fed";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(box.x - 3, box.y - 2, box.w + 6, box.h + 2);
+    ctx.restore();
 }
 
 // Each spot: a ring (optional, collapses to nothing when unreadable or when it
@@ -252,7 +298,7 @@ function drawSpots(ctx, m, fontPx) {
             outlinedText(ctx, String(row.n), x, y, "#ff9f1a", "#202020", 3);
             ctx.restore();
             if (fullLabels) {
-                const details = ["Rf " + Number(row.rf).toFixed(2), row.compound, row.solvent].filter(Boolean);
+                const details = ["Rf " + Number(row.rf).toFixed(2), row.compound, row.lane].filter(Boolean);
                 details.forEach((text) => {
                     y += fontPx * 1.1;
                     outlinedText(ctx, text, x, y, "#ffffff", "#202020", 3);
@@ -272,6 +318,8 @@ function placeLineButtons(m) {
     const top = canvas.offsetTop;
     state.lines.forEach((line) => {
         const color = lineStyle(line).icon;
+        const selected = state.labelBoxes.find((b) => b.line === line && state.selectedLabel === line.id);
+        if (selected) addHideLabelIcon(line, selected);
         const editable = line.type === "horizontal" || line.type === "vertical";
         if (isHorizontalLine(line)) {
             const y = m.top + line.y * m.ky;
@@ -301,6 +349,24 @@ export function addDeleteIcon(line, x, y, color) {
     line.deleteIcon = icon;
 }
 
+// The small cross on the selected label: hides its text (the line and the
+// label value stay; the edit popup shows it again).
+function addHideLabelIcon(line, box) {
+    const icon = document.createElement("span");
+    icon.className = "delete-icon label-hide-icon";
+    icon.innerHTML = "&times;";
+    icon.style.left = box.x + box.w + 11 + "px";
+    icon.style.top = box.y + "px";
+    icon.title = "Hide this label text";
+    icon.setAttribute("role", "button");
+    icon.setAttribute("aria-label", "Hide label text");
+    icon.onclick = (e) => {
+        e.stopPropagation();
+        setLabelHidden(line.id, true);
+    };
+    document.getElementById("canvas-container").appendChild(icon);
+}
+
 // Pencil next to an H/V line's cross: reopens its label popup.
 function addEditIcon(line, x, y) {
     const icon = document.createElement("span");
@@ -318,6 +384,22 @@ function addEditIcon(line, x, y) {
         e.stopPropagation();
     };
     document.getElementById("canvas-container").appendChild(icon);
+}
+
+// Where a pointer is, in overlay px (the labels' space), and the label there.
+export function labelAt(e) {
+    const rect = state.overlay.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const slack = 3; // a little hit room round the text
+    // The last drawn is on top.
+    for (let i = state.labelBoxes.length - 1; i >= 0; i--) {
+        const b = state.labelBoxes[i];
+        if (x >= b.x - slack && x <= b.x + b.w + slack && y >= b.y - slack && y <= b.y + b.h + slack) {
+            return { box: b, x, y };
+        }
+    }
+    return null;
 }
 
 // Map a pointer event to canvas *bitmap* coordinates. Using the rendered rect
@@ -345,6 +427,7 @@ export function resetForNewImage(image, { keepPlate = false } = {}) {
     state.image = image;
     state.lines = [];
     state.spots = [];
+    state.selectedLabel = null;
     state.highlightedSpot = null;
     if (!keepPlate) {
         state.mobilePhase = "";
@@ -362,6 +445,7 @@ export function resetForNewImage(image, { keepPlate = false } = {}) {
 }
 
 export function resetCanvas() {
+    state.selectedLabel = null;
     state.lines = [];
     state.spots = [];
     state.highlightedSpot = null;

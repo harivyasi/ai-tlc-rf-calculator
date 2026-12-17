@@ -83,8 +83,8 @@ def _stub_optimise(page: Page) -> None:
     page.route("**/optimise-image/**", handle)
 
 
-# Results-table columns: # | Lane | Lane type | Compound | Compound type | Rf.
-_COLUMNS = {"n": 0, "lane": 1, "lane_type": 2, "compound": 3, "compound_type": 4, "rf": 5}
+# Results-table columns: # | Lane | Compound | Rf.
+_COLUMNS = {"n": 0, "lane": 1, "compound": 2, "rf": 3}
 
 
 def _cell(page: Page, column: str, row: int = 0) -> str:
@@ -180,7 +180,7 @@ def test_vertical_label_flows_to_solvent_column(page, servers, test_image_path):
     # Add a labelled vertical line via the popup.
     page.click("button:has-text('V-Line')")
     canvas.click(position={"x": 100, "y": 150})
-    page.fill("#line-text", "LaneA")
+    page.fill("#line-label", "LaneA")
     page.click("#line-popup button:has-text('Submit')")
 
     # One spot in the V-line's lane, one far from it: the lane label goes to
@@ -726,7 +726,7 @@ def test_horizontal_label_flows_to_compound_column(page, servers, test_image_pat
     canvas.click(position={"x": 150, "y": 50})
     page.click("button:has-text('H-Line')")
     canvas.click(position={"x": 150, "y": 150})
-    page.fill("#line-text", "CompoundZ")
+    page.fill("#line-label", "CompoundZ")
     page.click("#line-popup button:has-text('Submit')")
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 150, "y": 180})  # off the label line so it isn't a line drag
@@ -926,17 +926,14 @@ def test_min_above_max_is_explained_not_computed(page, servers, test_image_path)
 # --- Reviewer items 4-9 -----------------------------------------------------
 
 _LINES = (
-    "() => import('/static/tlc/js/state.js')"
-    ".then(m => m.state.lines.map(l => [l.type, l.text, l.kind]))"
+    "() => import('/static/tlc/js/state.js').then(m => m.state.lines.map(l => [l.type, l.label]))"
 )
 
 
-def _add_marker(page, canvas, button, x, y, text="", kind=""):
+def _add_marker(page, canvas, button, x, y, text=""):
     page.click(f"button:has-text('{button}')")
     canvas.click(position={"x": x, "y": y})
-    if kind:
-        page.select_option("#line-kind", kind)
-    page.fill("#line-text", text)
+    page.fill("#line-label", text)
     page.click("#line-popup button:has-text('Submit')")
 
 
@@ -975,49 +972,66 @@ def test_h_line_is_drawn_black(page, servers, test_image_path):
     assert darkest < 40, f"darkest H-line pixel is {darkest}, expected black"
 
 
-def test_label_types_reach_table_and_can_be_edited(page, servers, test_image_path):
-    """Items 6 and 7: a type from the dropdown plus free text; the label can be
-    edited afterwards (pencil icon), and Cancel on an edit changes nothing."""
+def test_one_label_per_line_reaches_table_and_can_be_edited(page, servers, test_image_path):
+    """Items 6 and 7: each line has one label (typed, or picked from the
+    suggestions); it can be edited afterwards (pencil icon), and Cancel on an
+    edit changes nothing."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    _add_marker(page, canvas, "H-Line", 150, 150, "SM-1", "starting material")
-    _add_marker(page, canvas, "V-Line", 100, 150, "R1", "product 1")
-    options = page.locator("#line-kind option").all_inner_texts()
+    _add_marker(page, canvas, "H-Line", 150, 150, "SM-1")
+    # The old type lists are now the suggestions of the one input, by line kind.
+    page.click("button:has-text('V-Line')")
+    canvas.click(position={"x": 100, "y": 150})
+    assert page.locator("#line-popup select").count() == 0  # no separate type
+    assert page.locator("#line-label-name").inner_text() == "Lane"
+    assert page.get_attribute("#line-label", "list") == "line-label-list"
+    options = page.locator("#line-label-list option").evaluate_all("o => o.map(e => e.value)")
     assert "product 2" in options and "expected product" not in options, options
+    page.fill("#line-label", "R1")
+    page.click("#line-popup button:has-text('Submit')")
 
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 106, "y": 170})  # in the V-line's lane (within ~4 % of the width)
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
-    assert (_cell(page, "compound"), _cell(page, "compound_type")) == ("SM-1", "starting material")
-    assert (_cell(page, "lane"), _cell(page, "lane_type")) == ("R1", "product 1")
+    headers = page.locator("#values-table thead th").all_inner_texts()
+    assert headers[:3] == ["#", "Lane", "Compound"], headers
+    assert (_cell(page, "lane"), _cell(page, "compound")) == ("R1", "SM-1")
 
-    # Edit the H-line: the popup opens pre-filled; the table follows the new label.
+    # Edit the H-line: the popup opens pre-filled with a Compound field (whose
+    # suggestions are the compound words); the table follows the new label.
     page.locator(".edit-icon").first.click()
-    assert page.input_value("#line-text") == "SM-1"
-    assert page.input_value("#line-kind") == "starting material"
-    page.select_option("#line-kind", "confirmed product")
-    page.fill("#line-text", "SM-2")
+    assert page.locator("#line-label-name").inner_text() == "Compound"
+    assert page.input_value("#line-label") == "SM-1"
+    options = page.locator("#line-label-list option").evaluate_all("o => o.map(e => e.value)")
+    assert "expected product" in options and "product 2" not in options, options
+    page.fill("#line-label", "confirmed product")
     page.click("#line-popup button:has-text('Submit')")
     page.wait_for_function(
-        "() => document.querySelector('#values-table tbody tr td:nth-child(4)')"
-        ".textContent === 'SM-2'"
+        "() => document.querySelector('#values-table tbody tr td:nth-child(3)')"
+        ".textContent === 'confirmed product'"
     )
-    assert ["horizontal", "SM-2", "confirmed product"] in page.evaluate(_LINES)
+    assert ["horizontal", "confirmed product"] in page.evaluate(_LINES)
 
-    # Undo restores the previous label, type included.
+    # Undo restores the previous label.
     page.click("#undo-btn")
-    assert ["horizontal", "SM-1", "starting material"] in page.evaluate(_LINES)
+    assert ["horizontal", "SM-1"] in page.evaluate(_LINES)
 
     # Cancel on an edit leaves the label as it was.
     page.locator(".edit-icon").first.click()
-    page.fill("#line-text", "discarded")
+    page.fill("#line-label", "discarded")
     page.click("#line-popup button:has-text('Cancel')")
-    assert ["horizontal", "SM-1", "starting material"] in page.evaluate(_LINES)
+    assert ["horizontal", "SM-1"] in page.evaluate(_LINES)
+
+    # Typed entries come back as suggestions next time (kept in this browser).
+    page.locator(".edit-icon").first.click()
+    options = page.locator("#line-label-list option").evaluate_all("o => o.map(e => e.value)")
+    assert options[0] == "SM-1", options
+    page.click("#line-popup button:has-text('Cancel')")
 
 
 def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_path):
     """Item 9: rows grouped by V-line label (natural order), highest Rf first within
     a lane, numbered continuously across lanes; numbered
-    like the image; no Status column; type columns hidden when unused; the
+    like the image; no Status column and no type columns; the
     table is as wide as its content."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     _add_marker(page, canvas, "V-Line", 250, 150, "Lane 10")
@@ -1030,6 +1044,7 @@ def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_
     rows = [(_cell(page, "n", i), _cell(page, "lane", i), _cell(page, "rf", i)) for i in range(3)]
     assert rows == [("1", "Lane 2", "0.75"), ("2", "Lane 2", "0.25"), ("3", "Lane 10", "0.50")]
     headers = page.locator("#values-table thead th:visible").all_inner_texts()
+    assert headers[:3] == ["#", "Lane", "Compound"], headers
     assert "Status" not in headers and "Lane type" not in headers, headers
     table_w = page.locator("#values-table").bounding_box()["width"]
     panel_w = page.locator(".table-scroll").bounding_box()["width"]
@@ -1040,7 +1055,7 @@ def test_csv_download_is_the_server_file(page, servers, test_image_path):
     """The CSV comes from the server, with the table's columns in the table's
     order, the CHMO header line, and labels properly quoted."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    _add_marker(page, canvas, "V-Line", 150, 150, "A, crude", "product 1")
+    _add_marker(page, canvas, "V-Line", 150, 150, "A, crude")
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 160, "y": 100})  # in the V-line's lane
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
@@ -1055,8 +1070,8 @@ def test_csv_download_is_the_server_file(page, servers, test_image_path):
     assert lines[-1].startswith("# Rf summary: TLC (solvents); Rf (") and "0.75" in lines[-1]
     data = [line for line in lines if not line.startswith("#")]
     assert data == [
-        "spot,lane,lane_type,compound,compound_type,Rf,source,x_px,y_px",
-        '1,"A, crude",product 1,Unknown,,0.75,manual,160.0,99.7',
+        "spot,lane,compound,Rf,source,x_px,y_px",
+        '1,"A, crude",Unknown,0.75,manual,160.0,99.7',
     ], data
 
 
@@ -1141,9 +1156,9 @@ def test_placing_a_line_across_another_does_not_move_it(page, servers, test_imag
     it) and the post-drag guard then swallowed the next click."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
     _add_marker(page, canvas, "H-Line", 150, 150, "SM")
-    before = page.evaluate(_LINES.replace("[l.type, l.text, l.kind]", "[l.type, l.y]"))
+    before = page.evaluate(_LINES.replace("[l.type, l.label]", "[l.type, l.y]"))
     _add_marker(page, canvas, "V-Line", 100, 150, "R1")  # right on the H-line
-    after = page.evaluate(_LINES.replace("[l.type, l.text, l.kind]", "[l.type, l.y]"))
+    after = page.evaluate(_LINES.replace("[l.type, l.label]", "[l.type, l.y]"))
     assert after[:3] == before, (before, after)
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 115, "y": 170})  # immediately: must not be swallowed
@@ -1161,7 +1176,7 @@ def _annotate_and_calculate(page, canvas):
     canvas.click(position={"x": 150, "y": 250})
     page.click("button:has-text('Max Line')")
     canvas.click(position={"x": 150, "y": 50})
-    _add_marker(page, canvas, "V-Line", 120, 150, text="Lane A", kind="product 1")
+    _add_marker(page, canvas, "V-Line", 120, 150, text="Lane A")
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 126, "y": 150})  # in the V-line's lane
     canvas.click(position={"x": 126, "y": 100})
@@ -1192,7 +1207,8 @@ def test_annotations_export_and_reopen(page, servers, test_image_path, tmp_path)
     assert data["format"] == "tlc-rf-annotations" and data["version"] == 1
     assert len(data["image"]["sha256"]) == 64
     assert [line["type"] for line in data["lines"]] == ["min", "max", "vertical"]
-    assert data["lines"][2]["text"] == "Lane A" and data["lines"][2]["kind"] == "product 1"
+    assert data["lines"][2]["label"] == "Lane A"
+    assert not {"text", "kind"} & set(data["lines"][2])
     assert [spot["source"] for spot in data["spots"]] == ["manual", "manual"]
 
     page.click("[data-action='resetCanvas']")
@@ -1497,10 +1513,8 @@ def test_saved_image_is_named_png_after_the_current_image(page, servers, test_im
                 "x": 150,
                 "y": 150,
                 "rf": 0.5,
-                "solvent": "",
-                "solvent_type": "",
+                "lane": "",
                 "compound": "Unknown",
-                "compound_type": "",
             }
         ],
         "annotated_image_url": "/media/stub-annotated.png",
@@ -2263,10 +2277,8 @@ _ELN_ROWS = {
             "x": 150,
             "y": 150,
             "rf": 0.5,
-            "solvent": "",
-            "solvent_type": "",
+            "lane": "",
             "compound": "Unknown",
-            "compound_type": "",
         }
     ],
     "details": "TLC (solvents); Rf (UV-Vis in nm, staining) = 0.50 (Unknown)[h1].",
@@ -2398,20 +2410,16 @@ def test_numbering_follows_the_server_in_the_table_and_on_the_image(page, server
             "x": 150,
             "y": 100,
             "rf": 0.75,
-            "solvent": "A",
-            "solvent_type": "",
+            "lane": "A",
             "compound": "Unknown",
-            "compound_type": "",
         },
         {
             "n": 3,
             "x": 150,
             "y": 200,
             "rf": 0.25,
-            "solvent": "A",
-            "solvent_type": "",
+            "lane": "A",
             "compound": "Unknown",
-            "compound_type": "",
         },
     ]
     page.route(
@@ -2512,3 +2520,186 @@ def test_the_optimisation_travels_with_requests_drafts_and_files(
     path.write_text(json.dumps(old))
     page.set_input_files("#annotations-input", str(path))
     page.wait_for_selector("text=made on a rotated photo")
+
+
+# --- Label text: one input, movable, editable, hideable ---------------------
+
+_LABEL_BOX = """(id) => import('/static/tlc/js/state.js').then(({ state }) => {
+    const box = state.labelBoxes.find((b) => b.line.label === id);
+    if (!box) return null;
+    const r = state.overlay.getBoundingClientRect();
+    return { x: r.left + box.x, y: r.top + box.y, w: box.w, h: box.h };
+})"""
+_LINE_STATE = """() => import('/static/tlc/js/state.js').then(({ state }) => ({
+    lines: state.lines.filter((l) => l.type === 'vertical' || l.type === 'horizontal').map((l) => ({
+        label: l.label, x: l.x, y: l.y, offset: l.labelOffset || null, hidden: !!l.labelHidden })),
+    spots: state.spots.length,
+}))"""
+
+
+def _label_centre(page, text):
+    box = page.evaluate(_LABEL_BOX, text)
+    assert box is not None, f"no label {text!r} on the plate"
+    return box["x"] + box["w"] / 2, box["y"] + box["h"] / 2
+
+
+def test_lane_is_one_input_with_suggestions_and_one_column_each(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.click("button:has-text('V-Line')")
+    canvas.click(position={"x": 100, "y": 150})
+    # The Lane input is a plain text field with a drop-down of suggestions.
+    assert page.locator("#line-popup select").count() == 0
+    assert page.get_by_label("Lane", exact=True).get_attribute("id") == "line-label"
+    suggestions = page.locator("#line-label-list option").evaluate_all("o => o.map(e => e.value)")
+    assert suggestions == ["starting material", "product 1", "product 2", "by-product", "reagent"]
+    page.fill("#line-label", "co-spot")
+    page.click("#line-popup button:has-text('Submit')")
+    page.click("button:has-text('H-Line')")
+    canvas.click(position={"x": 200, "y": 150})
+    page.fill("#line-label", "Crude")
+    page.press("#line-label", "Enter")
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 106, "y": 170})
+    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+    headers = page.locator("#values-table thead th").all_inner_texts()
+    assert headers[:4] == ["#", "Lane", "Compound", "Rf"], headers
+    assert (_cell(page, "lane"), _cell(page, "compound")) == ("co-spot", "Crude")
+    # The typed entry is offered next time.
+    page.locator(".edit-icon").last.click()
+    page.wait_for_selector("#line-popup", state="visible")
+    assert page.input_value("#line-label") == "Crude"
+    assert page.locator("#line-label-list option").first.get_attribute("value") == "Crude"
+
+
+def test_dragging_a_label_moves_only_the_label(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    _add_marker(page, canvas, "V-Line", 100, 150, "Lane A")
+    before = page.evaluate(_LINE_STATE)
+    x, y = _label_centre(page, "Lane A")
+    page.click("button:has-text('Add Spots')")  # a spot tool must not turn the drag into a spot
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 40, y - 60, steps=6)
+    page.mouse.up()
+    after = page.evaluate(_LINE_STATE)
+    assert after["spots"] == 0
+    assert after["lines"][0]["x"] == before["lines"][0]["x"]  # the line stays put
+    offset = after["lines"][0]["offset"]
+    assert offset and offset["dx"] > 30 and offset["dy"] < -45, offset
+    nx, ny = _label_centre(page, "Lane A")
+    assert abs((nx - x) - 40) < 3 and abs((ny - y) + 60) < 3
+
+    # Undo puts it back, redo moves it again; a tap alone moves nothing.
+    page.click("#undo-btn")
+    assert page.evaluate(_LINE_STATE)["lines"][0]["offset"] in (None, {"dx": 0, "dy": 0})
+    page.click("#redo-btn")
+    assert page.evaluate(_LINE_STATE)["lines"][0]["offset"] == offset
+    page.mouse.click(nx, ny)
+    assert page.evaluate(_LINE_STATE)["lines"][0]["offset"] == offset
+    assert page.evaluate(_LINE_STATE)["spots"] == 0
+
+
+def test_double_click_edits_a_label_and_delete_hides_it(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    _add_marker(page, canvas, "H-Line", 150, 150, "SM")
+    _add_marker(page, canvas, "V-Line", 100, 150, "R1")
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 106, "y": 170})
+    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+
+    x, y = _label_centre(page, "R1")
+    page.mouse.dblclick(x, y)
+    page.wait_for_selector("#line-popup", state="visible")
+    assert page.input_value("#line-label") == "R1"
+    page.fill("#line-label", "R2")
+    page.click("#line-popup button:has-text('Submit')")
+    page.wait_for_function(
+        "() => document.querySelector('#values-table tbody tr td:nth-child(2)')"
+        ".textContent === 'R2'"
+    )
+    assert page.evaluate(_LINE_STATE)["spots"] == 1  # the double click placed nothing
+
+    # Select the label (a tap), then Delete: the text goes, the line and value stay.
+    x, y = _label_centre(page, "R2")
+    page.mouse.click(x, y)
+    assert page.locator(".label-hide-icon").count() == 1
+    page.keyboard.press("Delete")
+    state = page.evaluate(_LINE_STATE)
+    assert state["lines"][1]["hidden"] and state["lines"][1]["label"] == "R2"
+    assert page.evaluate(_LABEL_BOX, "R2") is None
+    assert _cell(page, "lane") == "R2"  # table and CSV unaffected
+
+    # The edit popup shows it again; undo of that returns it to hidden.
+    page.locator(".edit-icon").last.click()
+    assert not page.is_checked("#line-label-show")
+    page.check("#line-label-show")
+    page.click("#line-popup button:has-text('Submit')")
+    assert page.evaluate(_LABEL_BOX, "R2") is not None
+    page.click("#undo-btn")
+    assert page.evaluate(_LABEL_BOX, "R2") is None
+
+    # The small cross hides a label too.
+    page.click("#undo-btn")  # back to shown
+    x, y = _label_centre(page, "SM")
+    page.mouse.click(x, y)
+    page.locator(".label-hide-icon").click()
+    assert page.evaluate(_LABEL_BOX, "SM") is None
+
+
+def test_lane_labels_are_staggered_out_of_the_box(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    _add_marker(page, canvas, "V-Line", 100, 150, "A long lane name")
+    _add_marker(page, canvas, "V-Line", 120, 150, "Another long name")
+    a = page.evaluate(_LABEL_BOX, "A long lane name")
+    b = page.evaluate(_LABEL_BOX, "Another long name")
+    assert a["y"] > b["y"] + a["h"] * 0.9, (a, b)  # the second sits a row higher
+
+
+def test_exported_image_follows_label_offset_and_hidden(page, servers, test_image_path):
+    """What the saved image draws is decided on the server from the same
+    fields: the request carries them for every H/V line."""
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    _add_marker(page, canvas, "H-Line", 150, 150, "SM")
+    x, y = _label_centre(page, "SM")
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 30, y + 30, steps=5)
+    page.mouse.up()
+    page.mouse.click(*_label_centre(page, "SM"))
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(300)  # past the short guard that stops a tap placing a spot
+    bodies = []
+    page.on(
+        "request", lambda r: bodies.append(r.post_data_json) if "calculate_rf" in r.url else None
+    )
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 250, "y": 100})
+    page.wait_for_selector("#values-table tbody tr", timeout=20000)
+    line = next(b for b in bodies if b)["lines"][2]
+    assert line["labelHidden"] is True and line["labelOffset"]["dx"] > 20
+    assert line["label"] == "SM" and "kind" not in line and "text" not in line
+
+
+def test_old_annotation_file_with_text_and_type_opens_with_one_label(
+    page, servers, test_image_path, tmp_path
+):
+    canvas = _load_local(page, servers, test_image_path)
+    old = {
+        "format": "tlc-rf-annotations",
+        "version": 1,
+        "lines": [
+            {"type": "min", "y": 250},
+            {"type": "max", "y": 50},
+            {"type": "vertical", "x": 120, "text": "", "kind": "product 1"},
+            {"type": "horizontal", "y": 150, "text": "SM", "kind": "starting material"},
+        ],
+        "spots": [{"x": 126, "y": 150, "source": "manual"}],
+    }
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old))
+    page.set_input_files("#annotations-input", str(path))
+    page.wait_for_selector("text=Annotations opened.")
+    _wait_rows(page, 1)
+    assert (_cell(page, "lane"), _cell(page, "compound")) == ("product 1", "SM")
+    assert page.evaluate(_LABEL_BOX, "product 1") is not None
+    assert canvas.is_visible()

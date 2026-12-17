@@ -312,7 +312,7 @@ export function autoDetectLines() {
                 const estimated = result.estimated === type;
                 const existing = state.lines.find((l) => l.type === type);
                 if (existing) Object.assign(existing, { y: yy, estimated });
-                else state.lines.push({ id: Date.now() + state.lineSeq++, type, y: yy, text: type, estimated });
+                else state.lines.push({ id: Date.now() + state.lineSeq++, type, y: yy, estimated });
             };
             place("min", result.minY);
             place("max", result.maxY);
@@ -342,9 +342,6 @@ export function populateTable(rfValues) {
     const tbody = table.getElementsByTagName("tbody")[0];
     tbody.innerHTML = "";
     state.highlightedSpot = null;
-    // Type columns appear only when some marker has a type.
-    table.classList.toggle("no-lane-type", !rfValues.some((v) => v.solvent_type));
-    table.classList.toggle("no-compound-type", !rfValues.some((v) => v.compound_type));
     rfValues.forEach((value, index) => {
         const row = tbody.insertRow();
         if (typeof value.x === "number" && typeof value.y === "number") {
@@ -355,10 +352,8 @@ export function populateTable(rfValues) {
         }
         const cells = [
             ["col-n", value.n ?? index + 1],
-            ["", value.solvent || ""], // an unmarked lane is blank
-            ["col-lane-type", value.solvent_type || ""],
+            ["", value.lane || ""], // an unmarked lane is blank
             ["", value.compound || ""], // "Unknown" from the server when unmarked
-            ["col-compound-type", value.compound_type || ""],
             ["col-rf", typeof value.rf === "number" ? value.rf.toFixed(2) : ""],
         ];
         cells.forEach(([cls, text]) => {

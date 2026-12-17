@@ -560,11 +560,41 @@ def _number(raw: Any) -> float | None:
     return value if np.isfinite(value) else None
 
 
-def _parse_markers(lines: list[Any]) -> list[dict[str, Any]] | None:
-    """Validated H/V label lines, or ``None`` if a position is not a number.
+class _BadMarker(ValueError):
+    """A marker line that cannot be used; the message is the 400 error."""
 
-    Each becomes ``{"type", "x"|"y", "text", "kind"}``: ``text`` is the free
-    label and ``kind`` the type chosen from the popup's list.
+
+def _marker_label(line: dict[str, Any]) -> str:
+    """The single label of a line: ``label``, else (older requests) ``text``,
+    else the old type, ``kind``."""
+    for key in ("label", "text", "kind"):
+        text = results.clean_label(line.get(key))
+        if text:
+            return text
+    return ""
+
+
+def _label_offset(raw: Any) -> tuple[float, float]:
+    """``{dx, dy}`` (working-image px) as a pair; absent means no offset."""
+    if raw is None:
+        return (0.0, 0.0)
+    if not isinstance(raw, dict):
+        raise _BadMarker("labelOffset must be an object with dx and dy.")
+    dx, dy = _number(raw.get("dx")), _number(raw.get("dy"))
+    if dx is None or dy is None:
+        raise _BadMarker("labelOffset dx and dy must be numbers.")
+    limit = 1e6  # far beyond any image; drawing keeps the label on the image
+    return (max(-limit, min(limit, dx)), max(-limit, min(limit, dy)))
+
+
+def _parse_markers(lines: list[Any]) -> list[dict[str, Any]]:
+    """Validated H/V label lines.
+
+    Each becomes ``{"type", "x"|"y", "label", "label_offset", "label_hidden"}``:
+    one label per line, moved by ``labelOffset`` (``{dx, dy}``, image px) and
+    not drawn when ``labelHidden`` is true (the line and its label still count
+    in the table and CSV). Raises :class:`_BadMarker` for a position or
+    label setting of the wrong type.
     """
     markers = []
     for line in lines:
@@ -573,13 +603,19 @@ def _parse_markers(lines: list[Any]) -> list[dict[str, Any]] | None:
         axis = "y" if line["type"] == "horizontal" else "x"
         position = _number(line.get(axis))
         if position is None:
-            return None
+            raise _BadMarker("Line and spot positions must be numbers.")
+        hidden = line.get("labelHidden", False)
+        if hidden is None:
+            hidden = False
+        if not isinstance(hidden, bool):
+            raise _BadMarker("labelHidden must be true or false.")
         markers.append(
             {
                 "type": line["type"],
                 axis: position,
-                "text": results.clean_label(line.get("text")),
-                "kind": results.clean_label(line.get("kind")),
+                "label": _marker_label(line),
+                "label_offset": _label_offset(line.get("labelOffset")),
+                "label_hidden": hidden,
             }
         )
     return markers
@@ -630,9 +666,12 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
     visualisation}``) and ``markers`` (``{radius, circles, dots, numbers}``): all
     are recorded in the CSV, and ``markers`` styles the drawn spots.
 
-    Rows are ``{n, x, y, rf, solvent, solvent_type, compound, compound_type,
-    source}``: numbered by lane label (natural order, spots in no lane last),
-    highest Rf first within a lane, continuously across lanes.
+    Each H/V line carries one ``label`` (older requests: ``text`` or ``kind``),
+    optionally ``labelOffset`` (``{dx, dy}``, image px) and ``labelHidden``.
+
+    Rows are ``{n, x, y, rf, lane, compound, source}``: numbered by lane label
+    (natural order, spots in no lane last), highest Rf first within a lane,
+    continuously across lanes.
 
     Args:
         request: The HTTP request carrying the JSON annotation payload.
@@ -690,9 +729,10 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
             status=400,
         )
 
-    markers = _parse_markers(lines)
-    if markers is None:
-        return JsonResponse({"error": "Line and spot positions must be numbers."}, status=400)
+    try:
+        markers = _parse_markers(lines)
+    except _BadMarker as bad_marker:
+        return JsonResponse({"error": str(bad_marker)}, status=400)
 
     extras = _parse_extras(data)
     if isinstance(extras, JsonResponse):

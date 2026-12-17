@@ -31,18 +31,6 @@ from typing import Any
 import cv2
 import numpy as np
 
-# Marker types offered in the label popup (reviewer request); free text stays
-# available alongside. Kept here so the server can echo them, and mirrored in
-# tlc/static/tlc/js/annotations.js.
-COMPOUND_TYPES = (
-    "starting material",
-    "expected product",
-    "confirmed product",
-    "by-product",
-    "reagent",
-)
-LANE_TYPES = ("starting material", "product 1", "product 2", "by-product", "reagent")
-
 MAX_LABEL_CHARS = 100
 
 # BGR colours, matching the live canvas (tlc/static/tlc/js/canvas.js). Min
@@ -59,7 +47,7 @@ _WHITE = (255, 255, 255)
 
 
 def clean_label(raw: Any) -> str:
-    """A marker's text or type as a single trimmed line, or ``""``."""
+    """A marker's label (or any text field) as a single trimmed line, or ``""``."""
     if not isinstance(raw, str):
         return ""
     return " ".join(raw.split())[:MAX_LABEL_CHARS]
@@ -123,17 +111,17 @@ def build_rows(
             box)`` per retained spot, working-image px; the source defaults
             to "manual", ``box`` is the detected box's ``(width, height)`` or
             ``None``.
-        markers: Validated H/V lines, each ``{"type", "x"|"y", "text", "kind"}``.
+        markers: Validated H/V lines, each ``{"type", "x"|"y", "label"}``
+            (and optionally ``"label_offset"`` and ``"label_hidden"``).
         image_width: Working image width, px, for the reach of a lone V-line
             when no spot has a box (4 % of it); ``None`` is unlimited.
 
     Returns:
-        Rows ``{"n", "x", "y", "rf", "solvent", "solvent_type", "compound",
-        "compound_type", "source", "box"}``; ``solvent`` is the lane (kept
-        under its historical key), blank for an unlabelled lane or a spot in
-        no lane. A spot with no compound marker, or one carrying neither text
-        nor type, is "Unknown" (decision D6). ``box`` is the box's mean side,
-        or ``None``; the view drops it from responses.
+        Rows ``{"n", "x", "y", "rf", "lane", "compound", "source", "box"}``;
+        ``lane`` is blank for an unlabelled lane or a spot in no lane. A spot
+        with no compound marker, or one whose label is empty, is "Unknown"
+        (decision D6). ``box`` is the box's mean side, or ``None``; the view
+        drops it from responses.
     """
     lanes = [m for m in markers if m["type"] == "vertical"]
     compounds = [m for m in markers if m["type"] == "horizontal"]
@@ -148,24 +136,20 @@ def build_rows(
     for x, y, rf, *rest in spots:
         lane = _lane_of(lanes, x, reach)
         compound = _nearest(compounds, "y", y)
-        compound_text = compound["text"] if compound else ""
-        compound_type = compound["kind"] if compound else ""
         box = rest[1] if len(rest) > 1 and rest[1] else None
         rows.append(
             {
                 "x": x,
                 "y": y,
                 "rf": rf,
-                "solvent": lane["text"] if lane else "",
-                "solvent_type": lane["kind"] if lane else "",
-                "compound": compound_text or ("" if compound_type else "Unknown"),
-                "compound_type": compound_type,
+                "lane": lane["label"] if lane else "",
+                "compound": (compound["label"] if compound else "") or "Unknown",
                 "source": rest[0] if rest else "manual",
                 "box": (box[0] + box[1]) / 2 if box else None,
             }
         )
 
-    rows.sort(key=lambda r: (r["solvent"] == "", natural_key(r["solvent"]), -r["rf"], r["x"]))
+    rows.sort(key=lambda r: (r["lane"] == "", natural_key(r["lane"]), -r["rf"], r["x"]))
     for n, row in enumerate(rows, start=1):
         row["n"] = n
     return rows
@@ -225,12 +209,22 @@ def _line(
     cv2.line(image, p1, p2, color, thickness)
 
 
-def marker_caption(marker: dict[str, Any]) -> str:
-    """How a marker is labelled on the image: "text (type)", either, or ""."""
-    text, kind = marker.get("text", ""), marker.get("kind", "")
-    if text and kind:
-        return f"{text} ({kind})"
-    return text or kind
+def label_offset(marker: dict[str, Any]) -> tuple[int, int]:
+    """A marker label's offset ``(dx, dy)`` from its default place, whole px."""
+    dx, dy = marker.get("label_offset") or (0, 0)
+    return round(dx), round(dy)
+
+
+def _label_org(
+    marker: dict[str, Any], org: tuple[int, int], size: tuple[int, int]
+) -> tuple[int, int]:
+    """Where a marker's label is drawn: its default ``org`` moved by its
+    offset, kept on the image (``size`` is width, height)."""
+    dx, dy = label_offset(marker)
+    return (
+        min(max(org[0] + dx, 0), size[0]),
+        min(max(org[1] + dy, 0), size[1]),
+    )
 
 
 def draw_annotations(
@@ -268,28 +262,33 @@ def draw_annotations(
         _line(image, (0, int(y)), (width, int(y)), color, line_t, _DARK)
         _text(image, name, (pad, int(y) - pad), font_scale, text_t, color, _DARK)
 
-    # V-line captions sit along the bottom; neighbouring lanes are often closer
-    # than a caption is wide, so a caption that would overlap the previous one
-    # in its row moves up a row.
+    # V-line labels sit along the bottom; neighbouring lanes are often closer
+    # than a label is wide, so a label that would overlap the previous one in
+    # its row moves up a row (tlc/static/tlc/js/labels.js does the same). A
+    # moved label keeps its default row, so moving one does not shift the
+    # others; a hidden label is not drawn and takes no room.
     row_ends: list[int] = []
     for marker in sorted(markers, key=lambda m: (m["type"], m.get("x", 0), m.get("y", 0))):
-        caption = marker_caption(marker)
+        label = marker.get("label", "")
+        shown = bool(label) and not marker.get("label_hidden")
         if marker["type"] == "horizontal":
             y = int(marker["y"])
             _line(image, (0, y), (width, y), _BLACK, line_t)
-            if caption:
-                _text(image, caption, (pad, y - pad), font_scale, text_t)
+            if shown:
+                org = _label_org(marker, (pad, y - pad), (width, height))
+                _text(image, label, org, font_scale, text_t)
             continue
         x = int(marker["x"])
         _line(image, (x, 0), (x, height), _BLUE, line_t)
-        if not caption:
+        if not shown:
             continue
-        caption_w = cv2.getTextSize(caption, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_t)[0][0]
+        label_w = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_t)[0][0]
         level = next((i for i, end in enumerate(row_ends) if x + pad > end), len(row_ends))
         if level == len(row_ends):
             row_ends.append(0)
-        row_ends[level] = x + pad + caption_w + pad
-        _text(image, caption, (x + pad, height - pad - level * row_gap), font_scale, text_t, _BLUE)
+        row_ends[level] = x + pad + label_w + pad
+        org = _label_org(marker, (x + pad, height - pad - level * row_gap), (width, height))
+        _text(image, label, org, font_scale, text_t, _BLUE)
 
     for row in rows:
         x, y = int(row["x"]), int(row["y"])
@@ -317,7 +316,7 @@ def draw_annotations(
         if marks["numbers"]:
             _text(image, str(row["n"]), (left, y - pad), font_scale * 1.3, text_t + 1)
         if full_labels:
-            details = [f"Rf {row['rf']:.2f}", row["compound"], row["solvent"]]
+            details = [f"Rf {row['rf']:.2f}", row["compound"], row["lane"]]
             for i, text in enumerate((t for t in details if t), start=1):
                 _text(image, text, (left, y - pad + i * row_gap), font_scale, text_t)
 
@@ -350,9 +349,7 @@ def spot_ring_radius(
 CSV_HEADER = [
     "spot",
     "lane",
-    "lane_type",
     "compound",
-    "compound_type",
     "Rf",
     "source",
     "x_px",
@@ -424,10 +421,8 @@ def csv_text(
         writer.writerow(
             [
                 row["n"],
-                _cell(row["solvent"]),
-                _cell(row["solvent_type"]),
+                _cell(row["lane"]),
                 _cell(row["compound"]),
-                _cell(row["compound_type"]),
                 f"{row['rf']:.2f}",  # as in the table: 0.50, not 0.5
                 row.get("source", "manual"),
                 f"{row['x']:.1f}",
