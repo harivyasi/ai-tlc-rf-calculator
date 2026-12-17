@@ -44,7 +44,8 @@ export function exportDotRadius(shorterSide) {
 // the screen agrees with the exported image). Collapsed when (1) the ring is
 // narrower than LEGIBLE_RATIO of the export's dot radii, or (2) it would reach
 // another spot's centre (so it never covers the centre of a neighbour). The dot
-// itself is always drawn; the "circles" switch only affects the ring.
+// itself is drawn when the "dots" switch is on, or when its ring collapsed (so
+// the spot stays visible); the "circles" switch only affects the ring.
 export function markerLayout(spots, radius, shorterSide) {
     const legible = radius >= LEGIBLE_RATIO * exportDotRadius(shorterSide);
     return spots.map((spot, i) => ({
@@ -52,4 +53,15 @@ export function markerLayout(spots, radius, shorterSide) {
             legible &&
             !spots.some((other, j) => j !== i && Math.hypot(other.x - spot.x, other.y - spot.y) <= radius),
     }));
+}
+
+// What to draw for one spot of markerLayout, given state.markers: a ring, a
+// centre dot, or both. A collapsed ring is drawn as its dot even when dots are
+// off; with rings switched off there is nothing to collapse, so "dots" decides.
+// Same rule as tlc/results.py draw_annotations.
+export function spotParts(layoutEntry, markers) {
+    return {
+        ring: !!(markers.circles && layoutEntry.ring),
+        dot: !!(markers.dots || (markers.circles && !layoutEntry.ring)),
+    };
 }

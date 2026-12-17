@@ -27,7 +27,7 @@ import {
 import { deleteLine, editLine, isHorizontalLine, markerCaption, setActiveButton } from "./annotations.js";
 import { deleteDraft, saveDraft } from "./drafts.js";
 import { commitHistory, redoHistory, resetHistory, undoHistory } from "./history.js";
-import { DOT_RADIUS_PX, defaultRadius, markerLayout } from "./markers.js";
+import { DOT_RADIUS_PX, defaultRadius, markerLayout, spotParts } from "./markers.js";
 import { clearResults, scheduleCalculation } from "./results.js";
 
 // The margin around the image, in screen px (it matches the container's
@@ -207,7 +207,8 @@ function drawSpots(ctx, m, fontPx) {
     state.spots.forEach((spot, i) => {
         const cx = m.left + spot.x * m.kx;
         const cy = m.top + spot.y * m.ky;
-        const ringR = state.markers.circles && layout[i].ring ? radius * m.kx : 0;
+        const parts = spotParts(layout[i], state.markers);
+        const ringR = parts.ring ? radius * m.kx : 0;
         if (ringR) {
             ctx.save();
             ctx.lineWidth = HALO_PX;
@@ -220,15 +221,17 @@ function drawSpots(ctx, m, fontPx) {
             ctx.stroke();
             ctx.restore();
         }
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, DOT_RADIUS_PX, 0, 2 * Math.PI);
-        ctx.fillStyle = "#ff9f1a";
-        ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = "#202020";
-        ctx.stroke();
-        ctx.restore();
+        if (parts.dot) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, DOT_RADIUS_PX, 0, 2 * Math.PI);
+            ctx.fillStyle = "#ff9f1a";
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = "#202020";
+            ctx.stroke();
+            ctx.restore();
+        }
 
         if (hl && Math.abs(hl.x - spot.x) < 2 && Math.abs(hl.y - spot.y) < 2) {
             ctx.save();

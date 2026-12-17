@@ -15,7 +15,7 @@
  *
  * Optional fields (a file without them reads as before): `plate` {mobilePhase,
  * stationaryPhase, visualisation} (free text; older files had the first two at
- * the top level), `markers` {radius, circles, numbers}, `optimisation` (what
+ * the top level), `markers` {radius, circles, dots, numbers}, `optimisation` (what
  * the optimisation step made of the photo), and `estimated` on a Min or Max
  * line that Suggest Lines guessed and nobody has moved yet. Rotation and the
  * Plate Area of earlier files are gone with the working image: a file made on a
@@ -96,7 +96,7 @@ export function serialize() {
         },
         optimisation: state.optimisation || null,
         plate: plateObject(),
-        markers: { radius: markers.radius, circles: markers.circles, numbers: markers.numbers },
+        markers: { radius: markers.radius, circles: markers.circles, dots: markers.dots, numbers: markers.numbers },
         lines,
         spots: state.spots.map((s) => ({ x: round(s.x), y: round(s.y), source: spotSource(s) })),
     };
@@ -152,6 +152,7 @@ export function validate(data) {
             typeof m === "object" &&
             (m.radius === null || (finite(m.radius) && m.radius > 0)) &&
             typeof m.circles === "boolean" &&
+            (m.dots === undefined || typeof m.dots === "boolean") &&
             typeof m.numbers === "boolean"
         )
     ) {
@@ -199,7 +200,7 @@ export function applyAnnotations(data) {
     state.visualisation = cleanText(plate.visualisation, MAX_VISUALISATION_CHARS);
     // A file without marker settings keeps the ones in use.
     if (data.markers) {
-        state.markers = { radius: data.markers.radius ?? state.markers.radius, circles: data.markers.circles, numbers: data.markers.numbers };
+        state.markers = { radius: data.markers.radius ?? state.markers.radius, circles: data.markers.circles, dots: data.markers.dots !== false, numbers: data.markers.numbers };
     }
     // Same image, so the same optimisation: a file or draft that carries it
     // says how the working image was made.

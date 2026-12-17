@@ -627,7 +627,7 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
     ``details``, drawing and writing nothing and never decoding the image;
     the image reference is still checked), ``optimisation`` (what the
     optimise step did), ``plate`` (``{mobilePhase, stationaryPhase,
-    visualisation}``) and ``markers`` (``{radius, circles, numbers}``): all
+    visualisation}``) and ``markers`` (``{radius, circles, dots, numbers}``): all
     are recorded in the CSV, and ``markers`` styles the drawn spots.
 
     Rows are ``{n, x, y, rf, solvent, solvent_type, compound, compound_type,
@@ -795,7 +795,7 @@ def _parse_extras(data: dict[str, Any]) -> dict[str, Any] | JsonResponse:
     Returns ``{"optimisation", "plate", "marks"}``: ``plate`` always has
     ``mobilePhase``, ``stationaryPhase`` and ``visualisation`` (cleaned, ""
     when not given; the older top-level ``mobilePhase``/``stationaryPhase``
-    are the fallback); ``marks`` is ``{radius, circles, numbers}``.
+    are the fallback); ``marks`` is ``{radius, circles, dots, numbers}``.
     """
 
     def bad(what: str) -> JsonResponse:
@@ -828,7 +828,7 @@ def _parse_extras(data: dict[str, Any]) -> dict[str, Any] | JsonResponse:
         if radius is None or not 0 < radius <= MAX_MARKER_RADIUS:
             return bad("markers")
     marks: dict[str, Any] = {"radius": radius}  # None: automatic
-    for key in ("circles", "numbers"):
+    for key in ("circles", "dots", "numbers"):
         value = marks_raw.get(key, True)
         if not isinstance(value, bool):
             return bad("markers")
@@ -881,6 +881,7 @@ def _metadata(
         (
             "spot markers",
             f"circles {'on' if marks['circles'] else 'off'}, "
+            f"dots {'on' if marks['dots'] else 'off'}, "
             f"numbers {'on' if marks['numbers'] else 'off'}, "
             f"radius {f'{radius:g} px' if radius else 'auto'}",
         ),

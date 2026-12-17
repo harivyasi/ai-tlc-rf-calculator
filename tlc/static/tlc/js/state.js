@@ -63,7 +63,7 @@ export const state = {
     // rules): a ring (`circles`) with a dot at the centre, and its number
     // (`numbers`). `radius` is in working-image px; null until an image is
     // loaded (resetMarkers in canvas.js gives it the default for that image).
-    markers: { radius: null, circles: true, numbers: true },
+    markers: { radius: null, circles: true, dots: true, numbers: true },
 
     // The optimisation (step before the analysis) that made the working image:
     // set by the optimisation screen, kept in drafts and annotation files.

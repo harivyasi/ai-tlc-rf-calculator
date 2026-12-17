@@ -123,6 +123,15 @@ def test_marker_rules_collapse_a_ring_that_is_unreadable_or_reaches_a_neighbour(
                 defaults: [m.defaultRadius(3000, 4000), m.defaultRadius(300, 300),
                            m.defaultRadius(20, 20)],
                 range: m.radiusRange(3000, 4000),
+                // [ring, dot] per spot: dots off, then dots off with the ring
+                // collapsed, then rings off.
+                parts: [
+                    [{ ring: true }, { circles: true, dots: false }],
+                    [{ ring: false }, { circles: true, dots: false }],
+                    [{ ring: false }, { circles: false, dots: false }],
+                    [{ ring: true }, { circles: false, dots: true }],
+                    [{ ring: true }, { circles: true, dots: true }],
+                ].map(([l, s]) => { const p = m.spotParts(l, s); return [p.ring, p.dot]; }),
             };
         }"""
     )
@@ -131,6 +140,7 @@ def test_marker_rules_collapse_a_ring_that_is_unreadable_or_reaches_a_neighbour(
         "exact": [True, True],
         "big": [False, False],
         "bigExact": [True, True],
+        "parts": [[True, False], [False, True], [False, False], [False, True], [True, True]],
         "dots": [3, 4, 8, 12],  # as Python's round: 4.5 -> 4, 7.5 -> 8
         "touching": [False, False, True],
         "clear": [True, True, True],
@@ -188,12 +198,12 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
             state.mobilePhase = 'CH/EtOAc 4:1';
             state.stationaryPhase = 'silica gel 60 F254';
             state.visualisation = 'UV light, 254 nm; ninhydrin';
-            state.markers = { radius: 12, circles: false, numbers: true };
+            state.markers = { radius: 12, circles: false, dots: false, numbers: true };
             state.optimisation = { skip: true, originalSha256: 'ab', originalName: 'p.jpg' };
             const data = JSON.parse(f.annotationsText());
             const roundTrip = { ...data };
             state.mobilePhase = state.stationaryPhase = state.visualisation = '';
-            state.markers = { radius: 5, circles: true, numbers: true };
+            state.markers = { radius: 5, circles: true, dots: true, numbers: true };
             state.optimisation = null;
             f.applyAnnotations(f.validate(roundTrip).data);
             const restored = [state.mobilePhase, state.stationaryPhase, state.visualisation,
@@ -205,15 +215,24 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
             old.mobilePhase = 'old mobile';
             old.lines = old.lines.map(({ estimated, ...rest }) => rest);
             f.applyAnnotations(f.validate(old).data);
+            const oldState = [state.mobilePhase, state.visualisation, state.markers.radius,
+                              state.lines.map((l) => l.estimated)];
+            // A file whose markers block has no "dots" (made before it existed).
+            state.markers = { radius: 5, circles: true, dots: false, numbers: true };
+            const legacy = { ...data, markers: { radius: 7, circles: true, numbers: false } };
+            f.applyAnnotations(f.validate(legacy).data);
+            const legacyMarkers = { ...state.markers };
+            const mk = { ...data.markers, dots: 'no' };
+            const badDots = f.validate({ ...data, markers: mk }).error || null;
             return {
+                legacyMarkers, badDots,
                 version: data.version,
                 keys: ['rotation', 'fineRotation', 'plateRegion', 'mobilePhase']
                     .map((k) => k in data),
                 written: [data.plate, data.markers, data.optimisation.originalName,
                           data.lines.map((l) => !!l.estimated)],
                 restored,
-                old: [state.mobilePhase, state.visualisation, state.markers.radius,
-                      state.lines.map((l) => l.estimated)],
+                old: oldState,
                 badPlate: f.validate({ ...data, plate: { mobilePhase: 5 } }).error || null,
                 badMarkers: f.validate({ ...data, markers: { radius: 'x' } }).error || null,
                 rotated: f.validate({ ...data, rotation: 90, fineRotation: 0 }).error || null,
@@ -224,6 +243,8 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
         }"""
     )
     assert result == {
+        "legacyMarkers": {"radius": 7, "circles": True, "dots": True, "numbers": False},
+        "badDots": "The annotation file has invalid marker settings.",
         "version": 1,
         "keys": [False, False, False, False],
         "written": [
@@ -232,7 +253,7 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
                 "stationaryPhase": "silica gel 60 F254",
                 "visualisation": "UV light, 254 nm; ninhydrin",
             },
-            {"radius": 12, "circles": False, "numbers": True},
+            {"radius": 12, "circles": False, "dots": False, "numbers": True},
             "p.jpg",
             [True, False],
         ],
@@ -240,7 +261,7 @@ def test_annotation_file_carries_plate_markers_optimisation_and_estimates(page, 
             "CH/EtOAc 4:1",
             "silica gel 60 F254",
             "UV light, 254 nm; ninhydrin",
-            {"radius": 12, "circles": False, "numbers": True},
+            {"radius": 12, "circles": False, "dots": False, "numbers": True},
             "p.jpg",
             [["min", True], ["max", False]],
         ],

@@ -1313,13 +1313,33 @@ class ProvenanceTests(SimpleTestCase):
                 self.assertNotRegex(line, r"[,;]\s*[=+\-@]", line)
         self.assertIn("# original image: p, '=cmd.jpg", text)
 
+    def test_spot_marker_settings_are_recorded_in_the_csv(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+
+        def metadata(markers: dict[str, Any] | None) -> str:
+            payload = {**_valid_payload(), **({"markers": markers} if markers else {})}
+            body = _post_json(self.client, "calculate_rf", payload).json()
+            name = body["csv_url"].rsplit("/", 1)[1]
+            with open(os.path.join(tmp, name), encoding="utf-8") as fh:
+                return next(ln for ln in fh.read().splitlines() if "spot markers" in ln)
+
+        with self.settings(MEDIA_ROOT=tmp):
+            self.assertIn(
+                "circles on, dots on, numbers on, radius auto", metadata(None)
+            )  # missing: on
+            self.assertIn(
+                "circles on, dots off, numbers on, radius 12 px",
+                metadata({"radius": 12, "dots": False}),
+            )
+
     def test_extras_with_render_false_are_accepted(self) -> None:
         payload = {
             **_valid_payload(),
             "render": False,
             "optimisation": {"skip": True, "perspective": False, "margin": 0.05},
             "plate": {"mobilePhase": "x", "stationaryPhase": "y", "visualisation": "z"},
-            "markers": {"radius": 12, "circles": True, "numbers": False},
+            "markers": {"radius": 12, "circles": True, "dots": False, "numbers": False},
         }
         response = _post_json(self.client, "calculate_rf", payload)
         self.assertEqual(response.status_code, 200)
@@ -1338,6 +1358,8 @@ class ProvenanceTests(SimpleTestCase):
             {"markers": {"radius": 0}},
             {"markers": {"radius": "big"}},
             {"markers": {"circles": "yes"}},
+            {"markers": {"dots": "yes"}},
+            {"markers": {"dots": None}},
             {"markers": []},
         )
         for extra in bad:
@@ -1857,6 +1879,28 @@ class SpotMarkTests(SimpleTestCase):
             self.assertTrue(np.all(img[500, 500] == orange), numbers)  # dot
             self.assertTrue(np.all(img[500, 450] == 128), numbers)  # no ring
 
+    def test_centre_dot_switch(self) -> None:
+        orange = np.array(results._ORANGE)
+        row = [self._row(1, 500, 500, box=100)]
+        off = self._draw(row, dots=False, numbers=False)
+        self.assertTrue(np.all(off[500, 500] == 128))  # no dot
+        self.assertTrue(np.all(off[500, 450] == orange))  # the ring stays
+        on = self._draw(row, dots=True, numbers=False)
+        self.assertTrue(np.all(on[500, 500] == orange))
+        self.assertTrue(np.all(self._draw(row, numbers=False)[500, 500] == orange))  # default
+        # Neither ring nor dot: nothing but the number.
+        bare = self._draw(row, circles=False, dots=False, numbers=False)
+        self.assertTrue(np.all(bare[400:600, 400:600] == 128))
+
+    def test_a_collapsed_ring_keeps_its_dot_when_dots_are_off(self) -> None:
+        orange = np.array(results._ORANGE)
+        small = self._draw([self._row(1, 500, 500, box=10)], dots=False, numbers=False)
+        self.assertTrue(np.all(small[500, 500] == orange))
+        near = [self._row(1, 500, 500, box=100), self._row(2, 530, 500, box=100)]
+        img = self._draw(near, dots=False, numbers=False)
+        self.assertTrue(np.all(img[500, 500] == orange))
+        self.assertTrue(np.all(img[500, 530] == orange))
+
     def test_lines_are_one_pixel_per_thousand(self) -> None:
         img = np.full((2000, 3000, 3), 128, dtype=np.uint8)  # shorter side 2000: 2 px
         results.draw_annotations(img, [], min_y=1900, max_y=100, markers=[])
@@ -1878,7 +1922,7 @@ class SpotMarkTests(SimpleTestCase):
             _post_json(Client(), "calculate_rf", payload)
         self.assertEqual(
             draw.call_args.kwargs["spot_marks"],
-            {"radius": 40.0, "circles": False, "numbers": True},
+            {"radius": 40.0, "circles": False, "dots": True, "numbers": True},
         )
 
 

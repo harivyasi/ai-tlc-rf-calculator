@@ -1819,6 +1819,7 @@ def test_toolbar_is_a_column_beside_the_image_and_the_band_holds_the_plate_field
         "[data-action='addSpots']",
         "[data-action='undoEdit']",
         "#marker-circles",
+        "#marker-dots",
         "#marker-numbers",
         "#marker-radius",
         "#label-full",
@@ -1932,6 +1933,13 @@ def test_spot_markers_are_ring_dot_and_number_with_the_collapse_rule(page, serve
     page.check("#marker-numbers")
     assert _ring_and_dot(page)["ring"] and "1" in _texts(page)
 
+    # The centre dot has its own switch; the ring stays.
+    page.uncheck("#marker-dots")
+    marks = _ring_and_dot(page)
+    assert marks["ring"] and not marks["dot"], marks
+    page.check("#marker-dots")
+    assert _ring_and_dot(page)["dot"]
+
     # A radius below 3 export dot radii (27 px here) leaves the dot only; at
     # that size the ring is drawn, however small it shows on screen.
     # (A ring this small lies under the dot on screen, so the layout is asked.)
@@ -1944,6 +1952,9 @@ def test_spot_markers_are_ring_dot_and_number_with_the_collapse_rule(page, serve
     _set_slider(page, "#marker-radius", 20)
     assert page.evaluate(layout) == [False]
     assert _ring_and_dot(page)["dot"]
+    page.uncheck("#marker-dots")  # a collapsed ring keeps its dot
+    assert _ring_and_dot(page)["dot"]
+    page.check("#marker-dots")
     _set_slider(page, "#marker-radius", 28)
     assert page.evaluate(layout) == [True]
     _set_slider(page, "#marker-radius", 120)  # 15 px shown
@@ -1965,17 +1976,18 @@ def test_marker_settings_are_sent_stored_and_undoable(page, servers, test_image_
     canvas = _load_local(page, servers, test_image_path)
     _min_max_spot(page, canvas)
     _wait_rows(page, 1)
-    assert bodies[-1]["markers"] == {"radius": 9, "circles": True, "numbers": True}
+    assert bodies[-1]["markers"] == {"radius": 9, "circles": True, "dots": True, "numbers": True}
 
     _set_slider(page, "#marker-radius", 20)
     page.uncheck("#marker-numbers")
     page.uncheck("#marker-circles")
+    page.uncheck("#marker-dots")
     with page.expect_download() as download_info:
         page.click("[data-action='saveAnnotations']")
     path = tmp_path / "markers.json"
     download_info.value.save_as(path)
     data = json.loads(path.read_text())
-    assert data["markers"] == {"radius": 20, "circles": False, "numbers": False}
+    assert data["markers"] == {"radius": 20, "circles": False, "dots": False, "numbers": False}
     assert bodies[-1]["markers"] == data["markers"]  # the export's own render
 
     draft = page.evaluate(
@@ -1984,6 +1996,10 @@ def test_marker_settings_are_sent_stored_and_undoable(page, servers, test_image_
     )
     assert draft["markers"] == data["markers"]
 
+    page.click("#undo-btn")  # the dots come back
+    assert _state(page, "state.markers.dots") is True
+    assert page.locator("#marker-dots").is_checked()
+    assert _state(page, "state.markers.circles") is False
     page.click("#undo-btn")  # the rings come back
     assert _state(page, "state.markers.circles") is True
     assert page.locator("#marker-circles").is_checked()
@@ -2475,13 +2491,18 @@ def test_the_optimisation_travels_with_requests_drafts_and_files(
         "Object.keys(localStorage).find((k) => k.startsWith('tlc-draft:'))))"
     )
     assert saved["optimisation"] == _OPTIMISATION, "the draft keeps the optimisation"
-    assert saved["markers"] == {"radius": 17, "circles": False, "numbers": True}
+    assert saved["markers"] == {"radius": 17, "circles": False, "dots": True, "numbers": True}
     assert saved["plate"]["visualisation"] == "ninhydrin"
     page.reload()
     _load_local(page, servers, test_image_path)
     page.click("[data-action='restoreDraft']")
     assert _state(page, "state.optimisation.originalName") == _OPTIMISATION["originalName"]
-    assert _state(page, "state.markers") == {"radius": 17, "circles": False, "numbers": True}
+    assert _state(page, "state.markers") == {
+        "radius": 17,
+        "circles": False,
+        "dots": True,
+        "numbers": True,
+    }
     assert _state(page, "state.visualisation") == "ninhydrin"
 
     # A file made on a rotated photo cannot be opened (its frame is gone).

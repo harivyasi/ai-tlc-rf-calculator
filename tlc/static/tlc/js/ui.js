@@ -161,6 +161,8 @@ export function syncMarkerControls() {
     const circles = document.getElementById("marker-circles");
     const numbers = document.getElementById("marker-numbers");
     if (circles) circles.checked = state.markers.circles;
+    const dots = document.getElementById("marker-dots");
+    if (dots) dots.checked = state.markers.dots;
     if (numbers) numbers.checked = state.markers.numbers;
     const slider = document.getElementById("marker-radius");
     if (slider && state.image && state.image.naturalWidth) {

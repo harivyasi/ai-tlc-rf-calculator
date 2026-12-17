@@ -48,7 +48,7 @@ Spots outside that range are left out.
    missed (faint or touching spots in particular). Drag a spot to move it;
    double-click (double-tap on a touch screen) to delete it. Each spot is drawn
    as a ring with a dot at its centre and its number; the toolbar switches the
-   rings and the numbers on or off and sets the ring size. A ring too small to
+   rings, the centre dots and the numbers on or off and sets the ring size. A ring too small to
    read, or one that would reach another spot's centre, is drawn as the dot
    alone.
 6. **(Optional) Label lanes and compounds.** **V-Line** marks a lane and

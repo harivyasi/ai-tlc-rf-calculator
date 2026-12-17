@@ -249,10 +249,10 @@ def draw_annotations(
     Reference lines and markers come first, so spot labels sit on top.
     Sizes scale with the image so a 3 MP and a 50 MP plate look alike;
     ``text_scale`` (the user's text-size setting) scales the text only.
-    ``spot_marks`` is ``{"radius", "circles", "numbers"}`` (defaults: auto
-    radius, both on); see :func:`spot_ring_radius`.
+    ``spot_marks`` is ``{"radius", "circles", "dots", "numbers"}`` (defaults:
+    auto radius, all three on); see :func:`spot_ring_radius`.
     """
-    marks = {"radius": None, "circles": True, "numbers": True, **(spot_marks or {})}
+    marks = {"radius": None, "circles": True, "dots": True, "numbers": True, **(spot_marks or {})}
     text_scale = max(0.1, min(5.0, text_scale))
     height, width = image.shape[:2]
     s = max(1.0, min(height, width) / 1000.0)
@@ -301,13 +301,16 @@ def draw_annotations(
             for other in rows
         )
         reach = dot_r
-        # The dot marks the centre and is always drawn; "circles" switches
-        # only the ring.
+        # "circles" switches the ring, "dots" the centre dot. A ring that
+        # collapses is drawn as its dot even when dots are off, so the spot
+        # stays visible (screen: markers.js spotParts). With the ring switched
+        # off by the user there is nothing to collapse, so "dots" decides.
         if marks["circles"] and not collapsed:
             cv2.circle(image, (x, y), round(ring), _ORANGE, line_t)
             reach = round(ring)
-        cv2.circle(image, (x, y), dot_r, _WHITE, -1)
-        cv2.circle(image, (x, y), max(1, dot_r - 1), _ORANGE, -1)
+        if marks["dots"] or (marks["circles"] and collapsed):
+            cv2.circle(image, (x, y), dot_r, _WHITE, -1)
+            cv2.circle(image, (x, y), max(1, dot_r - 1), _ORANGE, -1)
         left = x + reach + pad
         # The number is the key into the table and CSV, so it is a little
         # larger than the other text.

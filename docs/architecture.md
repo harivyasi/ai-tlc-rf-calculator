@@ -169,12 +169,14 @@ px) in the calculation request, so the server can judge a lone V-line's reach
 
 ### Spot markers
 
-Each spot is a ring, a centre dot and its number; the rings and the numbers
-can be switched off, and one radius (working-image px, default 3 % of the
+Each spot is a ring, a centre dot and its number; the ring, the dot and
+the number can each be switched off, and one radius (working-image px, default 3 % of the
 shorter side) applies to all. The same rules draw the screen (`markers.js`,
 `canvas.js`) and the exported image (`results.draw_annotations`): the dot is
-always drawn; the ring collapses into the dot when its radius is below 3 dot
-radii or when it would reach another spot's centre. Both sides measure in
+drawn when `markers.dots` is on; the ring collapses into the dot when its
+radius is below 3 dot radii or when it would reach another spot's centre, and a
+collapsed ring is drawn as its dot even if dots are off, so the spot stays
+visible (with the ring itself switched off, `dots` alone decides). Both sides measure in
 working-image px, with the export's dot radius (3 px per 1000 px of the shorter
 side, at least 2, halves rounded to even), so the same spots collapse on
 screen and in the file. The settings are sent with every calculation and stored
@@ -239,7 +241,7 @@ candidates (x, y, confidence) (§7).
   (yellow) and Max (magenta) on a dark outline, H-lines (black), V-lines (blue,
   captions staggered), on white halos; lines are 1 px per 1000 px of the
   shorter side (at least 1). Each spot is a ring, a centre dot and its number
-  (`markers`: `radius` px, `circles`, `numbers`). The ring radius is
+  (`markers`: `radius` px, `circles`, `dots`, `numbers`). The ring radius is
   `markers.radius`, else half the detected box, else 1.5 % of the shorter
   side; below 3 dot radii, or when it would reach another spot's centre, only
   the dot is drawn. OpenCV 5 ignores `putText` thickness, so halos are a
@@ -268,7 +270,7 @@ candidates (x, y, confidence) (§7).
 One versioned JSON (`tlc-rf-annotations`, version 1) holds everything needed to
 redo a result: the working image's name and SHA-256, `optimisation` (how it was
 made from the photo), the plate description (`plate`: mobile phase, stationary
-phase, visualisation), `markers` (`radius`, `circles`, `numbers`), Min/Max (with
+phase, visualisation), `markers` (`radius`, `circles`, `dots`, `numbers`), Min/Max (with
 `estimated` while a line is a guess), the other marker lines and the spots with
 their source. The plate description, markers, optimisation and `estimated` are
 optional, so an older file still opens and the version stays 1. It is exported next to the CSV (download or ELN),

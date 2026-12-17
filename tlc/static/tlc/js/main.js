@@ -224,7 +224,7 @@ function init() {
         });
     }
 
-    // Spot markers: ring and number can each be switched off, one radius for
+    // Spot markers: ring, centre dot and number can each be switched off, one radius for
     // all. They are recorded with the result, so a change is an edit (undo,
     // draft); the radius is committed when the slider is released.
     const circles = document.getElementById("marker-circles");
@@ -234,6 +234,13 @@ function init() {
         circles.addEventListener("change", () => {
             state.markers.circles = circles.checked;
             syncMarkerControls();
+            commitChange();
+        });
+    }
+    const dots = document.getElementById("marker-dots");
+    if (dots) {
+        dots.addEventListener("change", () => {
+            state.markers.dots = dots.checked;
             commitChange();
         });
     }

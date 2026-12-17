@@ -185,8 +185,11 @@
                 </div>
                 <div class="tool-group">
                     <span class="tool-label">Markers</span>
-                    <label class="check-row" title="Draw a ring around each spot. Rings too small to read, or that would reach another spot's centre, are left out; the dot at the centre always stays.">
+                    <label class="check-row" title="Draw a ring around each spot. Rings too small to read, or that would reach another spot's centre, are left out; a left-out ring is drawn as its dot.">
                         <input type="checkbox" id="marker-circles" checked> ring
+                    </label>
+                    <label class="check-row" title="Draw a dot at each spot's centre. A spot whose ring is left out for being too small is still drawn as a dot.">
+                        <input type="checkbox" id="marker-dots" checked> centre dot
                     </label>
                     <label class="check-row" title="Show each spot's number, as in the table and the CSV.">
                         <input type="checkbox" id="marker-numbers" checked> number

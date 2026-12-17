@@ -72,8 +72,9 @@ gives identical detection results.
   **Back to image optimisation** (with a warning that annotations are
   cleared). The result is recorded in the CSV, drafts and annotation files.
 - **Spot markers**: each spot is a ring with a centre dot and its number;
-  rings and numbers can be switched off and one radius sets the size. A ring
-  too small to read, or reaching another spot's centre, collapses to the dot.
+  the ring, the centre dot and the number are each switchable and one radius
+  sets the size. A ring too small to read, or reaching another spot's centre,
+  collapses to the dot, which is then drawn even if dots are switched off.
   The screen and the exported image follow the same rules.
 - **Plate description**: Mobile phase, Stationary phase and Visualisation, with
   suggestion lists and your recent entries; sent with the calculation and
