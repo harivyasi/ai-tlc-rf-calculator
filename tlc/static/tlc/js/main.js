@@ -72,7 +72,7 @@ import {
     saveAnnotations,
 } from "./annotations-io.js";
 import { initOptimise } from "./optimise.js";
-import { handleLocalImageFile, handleLocalImageUpload, selectImageSource, triggerFileInput } from "./sources.js";
+import { dismissElnHelp, handleLocalImageFile, handleLocalImageUpload, selectImageSource, triggerFileInput } from "./sources.js";
 
 // Maps the `data-action` attribute on a control to its handler. Handlers that
 // need the originating button receive the click event; those that take a value
@@ -82,6 +82,7 @@ const ACTIONS = {
     toggleImageSource,
     toggleHelp,
     selectImageSource,
+    dismissElnHelp,
     triggerFileInput,
     addSpots,
     autoDetectLines,

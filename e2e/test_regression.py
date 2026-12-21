@@ -2736,3 +2736,30 @@ def test_hand_cursor_over_draggable_things_only(page, servers, test_image_path):
     page.mouse.move(box["x"] + 119, box["y"] + 200)
     page.mouse.move(box["x"] + 120, box["y"] + 200)
     assert _cursor(page) == "crosshair"
+
+
+def test_from_eln_without_an_eln_link_shows_instructions(page, servers):
+    """Without ?url= the "From ELN" button explains the ELN setup (in the page,
+    no request to an ELN) and can be dismissed."""
+    _stub_cdn(page)
+    requests = []
+    page.on("request", lambda r: requests.append(r.url))
+    page.goto(servers["new"] + "/")
+    help_box = page.locator("#eln-help")
+    assert not help_box.is_visible()
+    page.click("#eln-source-btn")
+    assert help_box.is_visible()
+    assert "third-party app" in help_box.inner_text()
+    assert "Send to ELN" in help_box.inner_text()
+    assert not any("/fetch-image/" in u or "eln.example" in u for u in requests)
+    page.click("#eln-help button")
+    assert not help_box.is_visible()
+
+
+def test_from_eln_with_an_eln_link_still_loads_the_image(page, servers, test_image_path):
+    """With the ELN context the button loads the image and shows no instructions."""
+    _stub_cdn(page)
+    _stub_eln_image(page, test_image_path)
+    page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
+    _wait_identified(page)
+    assert not page.locator("#eln-help").is_visible()

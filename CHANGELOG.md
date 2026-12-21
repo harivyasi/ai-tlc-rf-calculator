@@ -63,6 +63,7 @@ gives identical detection results.
   first, within a lane.
 
 ### Added
+- "From ELN" without an ELN link now explains how to open the tool from the ELN (third-party app) instead of doing nothing.
 - Visualisation suggestions include ceric ammonium molybdate (CAM, Hanessian's stain) next to Seebach's reagent.
 
 - **Image Optimisation**: after a photo is loaded, four draggable corners

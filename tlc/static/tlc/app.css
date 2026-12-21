@@ -554,6 +554,8 @@ body {
     background: var(--surface); color: var(--text);
     border: 1px solid var(--primary); border-radius: var(--radius-sm); font-size: 0.88rem;
 }
+.eln-help-list { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+#eln-help { margin-top: 0.75rem; margin-bottom: 0; }
 .draft-actions { display: inline-flex; gap: 0.5rem; }
 
 /* Help drawer (modal overlay) */

@@ -19,6 +19,13 @@ export function triggerFileInput() {
 // Shows the chosen source's input. state.isLocalImage is left alone: it
 // describes the loaded image and changes only when a new one starts its session.
 export function selectImageSource(source) {
+    // Without an ELN link there is nothing to load: explain instead.
+    if (source === "eln" && !elnUrl) {
+        const help = document.getElementById("eln-help");
+        help.hidden = false;
+        help.focus();
+        return;
+    }
     const eln = document.getElementById("eln-source-btn");
     const local = document.getElementById("local-source-btn");
     eln.classList.toggle("active", source === "eln");
@@ -32,6 +39,11 @@ export function selectImageSource(source) {
         source === "local" ? "block" : "none";
 
     if (source === "eln") loadELNImage();
+}
+
+export function dismissElnHelp() {
+    document.getElementById("eln-help").hidden = true;
+    document.getElementById("eln-source-btn").focus();
 }
 
 export function handleLocalImageUpload(event) {

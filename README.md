@@ -20,7 +20,8 @@ Spots outside that range are left out.
 
 1. **Load a plate photo.** Choose **Upload local** (drag and drop, or pick a
    JPG, PNG or WebP of up to 25 MB; phone photos of 50 megapixels are fine), or
-   **From ELN** when Chemotion opened the tool.
+   **From ELN** when Chemotion opened the tool (without that, **From ELN**
+   explains how to open the tool from the ELN).
 2. **Optimise the image.** The photo opens in **Image Optimisation**. Drag the
    four numbered corners onto the corners of the plate; the thick edge
    (corner 1 to 2) becomes the top. Use the quarter-turn buttons if the plate is
