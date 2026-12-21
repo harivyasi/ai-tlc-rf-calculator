@@ -51,6 +51,7 @@ export const state = {
     dragOffsetX: 0,
     dragOffsetY: 0,
     lineDragOffsetX: 0,
+    lineStart: 0, // a dragged line's position at the press
     lineDragOffsetY: 0,
     justDragged: false,
 

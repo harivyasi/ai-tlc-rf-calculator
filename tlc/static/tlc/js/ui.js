@@ -66,7 +66,47 @@ export function readinessHint() {
     return "";
 }
 
+let hintTimer = null;
+
+// Say something short in the hint bar for a few seconds (the next ordinary
+// hint update replaces it sooner).
+export function flashHint(text, ms = 4000) {
+    const hint = document.getElementById("hint");
+    if (!hint) return;
+    clearTimeout(hintTimer);
+    hint.textContent = text;
+    hint.classList.add("show");
+    hintTimer = setTimeout(updateHint, ms);
+}
+
+// Phones: the toolbar starts folded so the plate is in view; the toggle opens
+// it (remembered). On wider screens the toggle is hidden and the toolbar open.
+export function initToolbarToggle() {
+    const toggle = document.getElementById("toolbar-toggle");
+    const toolbar = document.getElementById("toolbar");
+    if (!toggle || !toolbar) return;
+    const show = (open) => {
+        toolbar.classList.toggle("tools-collapsed", !open);
+        toggle.setAttribute("aria-expanded", String(open));
+    };
+    try {
+        show(localStorage.getItem("tlc-tools-open") === "1");
+    } catch (err) {
+        /* localStorage unavailable: stay folded */
+    }
+    toggle.addEventListener("click", () => {
+        const open = toolbar.classList.contains("tools-collapsed");
+        show(open);
+        try {
+            localStorage.setItem("tlc-tools-open", open ? "1" : "0");
+        } catch (err) {
+            /* localStorage unavailable */
+        }
+    });
+}
+
 export function updateHint() {
+    hintTimer = null;
     const hint = document.getElementById("hint");
     if (!hint) return;
     let msg = "";

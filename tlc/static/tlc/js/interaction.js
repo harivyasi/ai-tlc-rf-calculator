@@ -19,8 +19,10 @@ let downY = 0;
 let downActive = false; // a pointer is currently pressed
 let downMoved = false; // it has moved far enough to count as a drag
 let lastTap = null; // {t, x, y} of the previous touch tap (for double-tap delete)
-const TAP_MOVE_PX = 8; // movement below this is a tap, not a drag
+const TAP_MOVE_PX = 8; // touch: movement below this is a tap, not a drag
+const MOUSE_TAP_MOVE_PX = 4; // the same for a mouse
 const DOUBLE_TAP_MS = 300;
+let downThreshold = TAP_MOVE_PX; // the threshold of the pointer that is pressed
 
 function captureCanvas(e) {
     try {
@@ -62,6 +64,7 @@ export function handlePointerDown(e) {
     downY = p.y;
     downActive = true;
     downMoved = false;
+    downThreshold = e.pointerType === "mouse" ? MOUSE_TAP_MOVE_PX : TAP_MOVE_PX;
 
     // While a line tool is armed, the click places the new line. Starting a
     // drag here as well used to nudge any line under the pointer and swallow
@@ -95,6 +98,7 @@ export function handlePointerDown(e) {
     }
     if (hit && hit.kind === "line") {
         state.draggingLine = hit.line;
+        state.lineStart = hit.horizontal ? hit.line.y : hit.line.x;
         state.isDragging = true;
         if (hit.horizontal) state.lineDragOffsetY = hit.offset;
         else state.lineDragOffsetX = hit.offset;
@@ -135,7 +139,7 @@ function setCursor(kind) {
 
 export function handlePointerMove(e) {
     const p = pointerCanvas(e);
-    if (downActive && (Math.abs(p.x - downX) > TAP_MOVE_PX || Math.abs(p.y - downY) > TAP_MOVE_PX)) {
+    if (downActive && (Math.abs(p.x - downX) > downThreshold || Math.abs(p.y - downY) > downThreshold)) {
         downMoved = true;
     }
     if (!state.isDragging) {
@@ -195,12 +199,20 @@ export function handlePointerUp(e) {
         // A tap only selects the label: a nudge below the drag threshold is undone.
         if (!wasDrag && state.draggingLabel) state.draggingLabel.line.labelOffset = state.draggingLabel.start;
         if (wasDrag && state.draggingLine) delete state.draggingLine.estimated;
+        // With Add Spots armed, a press on a line that did not move is a click
+        // for a spot: the line stays where it was and the click goes through.
+        const lineTap = !wasDrag && state.draggingLine && state.addingSpots;
+        if (lineTap) {
+            if (isHorizontalLine(state.draggingLine)) state.draggingLine.y = state.lineStart;
+            else state.draggingLine.x = state.lineStart;
+        }
         state.isDragging = false;
         state.draggingSpot = null;
         state.draggingLine = null;
         state.draggingLabel = null;
         setCursor("");
-        justDraggedGuard();
+        if (!lineTap) justDraggedGuard();
+        if (lineTap) redrawCanvas();
         if (moved) commitChange(); // a moved spot/line is an undoable edit
     }
 

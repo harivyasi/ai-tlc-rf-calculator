@@ -22,6 +22,11 @@ gives identical detection results.
   task (vertical, beside the one image), a collapsible top band with the
   image source and the plate description, undo/redo, adjustable label size
   on the saved image, touch and pen support, and light and dark themes.
+- Add Spots: a click on a line (without dragging) places a spot there and
+  leaves the line; dragging still moves the line. A click above Max or below
+  Min places no spot and says "Spots must lie between the Min and Max lines."
+- Phones (up to 760 px wide): the toolbar starts folded behind a "Tools"
+  button, so the plate is in view at once; the choice is remembered.
 - One image: the annotated image is the one you work on (no separate
   result image). Rf is calculated automatically after every change, so there
   is no Calculate RF button and no out-of-date warning; the table shows

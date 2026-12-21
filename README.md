@@ -45,7 +45,7 @@ Spots outside that range are left out.
    *Min (estimate)* or *Max (estimate)* until you drag it into place. Lines run
    out into a margin around the image, where their edit and delete buttons sit.
 5. **Mark the spots.** **Suggest Spots** searches between the two lines and
-   proposes candidates; **Add Spots** places them by hand. Check for spots it
+   proposes candidates; **Add Spots** places them by hand (a click on a line places a spot too; dragging the line moves it; spots must lie between Min and Max). Check for spots it
    missed (faint or touching spots in particular). Drag a spot to move it;
    double-click (double-tap on a touch screen) to delete it. Each spot is drawn
    as a ring with a dot at its centre and its number; the toolbar switches the

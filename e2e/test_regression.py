@@ -805,6 +805,7 @@ def test_line_buttons_sit_in_the_margin_at_the_lines_end(page, servers, wide_ima
     page.click("#local-source-btn")
     page.set_input_files("#local-image-input", wide_image_path)
     page.wait_for_function(_IMAGE_READY)
+    page.click("#toolbar-toggle")  # phones: the tools start folded
 
     canvas = page.locator("#image-canvas")
     scaled = page.evaluate(
@@ -1293,6 +1294,7 @@ def test_phone_width_fits_and_taps_land_where_shown(browser, servers, tmp_path):
     page.set_input_files("#local-image-input", _dot_image(tmp_path, size=(600, 400), at=(300, 200)))
     page.wait_for_function(_IMAGE_READY)
     assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") == 0
+    page.click("#toolbar-toggle")  # phones: the tools start folded
 
     canvas = page.locator("#image-canvas")
     box = canvas.bounding_box()
@@ -2763,3 +2765,81 @@ def test_from_eln_with_an_eln_link_still_loads_the_image(page, servers, test_ima
     page.goto(servers["new"] + "/?url=http%3A%2F%2Feln.example%2Fplate.png")
     _wait_identified(page)
     assert not page.locator("#eln-help").is_visible()
+
+
+def _spot_count(page) -> int:
+    return page.evaluate("async () => (await import('/static/tlc/js/state.js')).state.spots.length")
+
+
+def _line_y(page, kind: str) -> float:
+    return page.evaluate(
+        "async (k) => (await import('/static/tlc/js/state.js'))"
+        ".state.lines.find((l) => l.type === k).y",
+        kind,
+    )
+
+
+def test_click_on_a_line_with_add_spots_places_a_spot_and_keeps_the_line(
+    page, servers, test_image_path
+):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    box = canvas.bounding_box()
+    before = _line_y(page, "max")
+    page.click("button:has-text('Add Spots')")
+    page.mouse.move(box["x"] + 150, box["y"] + before + 2)  # on the Max line
+    page.mouse.down()
+    page.mouse.move(box["x"] + 151, box["y"] + before + 3)  # below the drag threshold
+    page.mouse.up()
+    assert _spot_count(page) == 1
+    assert _line_y(page, "max") == before
+    _wait_rows(page, 1)
+
+
+def test_drag_on_a_line_with_add_spots_armed_still_moves_it(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    box = canvas.bounding_box()
+    before = _line_y(page, "min")
+    page.click("button:has-text('Add Spots')")
+    page.mouse.move(box["x"] + 150, box["y"] + before)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 150, box["y"] + before + 30, steps=6)
+    page.mouse.up()
+    assert _spot_count(page) == 0
+    assert _line_y(page, "min") > before + 20
+
+
+def test_spot_outside_min_max_shows_a_hint_and_places_nothing(page, servers, test_image_path):
+    canvas = _load_with_min_max(page, servers["new"], test_image_path)
+    page.click("button:has-text('Add Spots')")
+    canvas.click(position={"x": 150, "y": 20})  # above Max (y=50)
+    assert _spot_count(page) == 0
+    assert "between the Min and Max" in page.locator("#hint").inner_text()
+    canvas.click(position={"x": 150, "y": 280})  # below Min (y=250)
+    assert _spot_count(page) == 0
+    canvas.click(position={"x": 150, "y": 150})
+    assert _spot_count(page) == 1
+
+
+def test_phone_toolbar_starts_folded_and_the_toggle_opens_it(browser, servers, test_image_path):
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    _stub_cdn(page)
+    page.goto(servers["new"] + "/")
+    page.click("#local-source-btn")
+    page.set_input_files("#local-image-input", test_image_path)
+    page.wait_for_function(_IMAGE_READY)
+    toggle = page.locator("#toolbar-toggle")
+    assert toggle.get_attribute("aria-expanded") == "false"
+    assert page.locator("#toolbar").is_hidden()
+    assert page.locator("#image-canvas").bounding_box()["y"] < 844
+    toggle.click()
+    assert toggle.get_attribute("aria-expanded") == "true"
+    assert page.locator("#toolbar").is_visible()
+    toggle.click()
+    assert page.locator("#toolbar").is_hidden()
+    page.close()
+
+
+def test_wide_layout_has_no_toolbar_toggle(page, servers, test_image_path):
+    _load_with_min_max(page, servers["new"], test_image_path)
+    assert page.locator("#toolbar-toggle").is_hidden()
+    assert page.locator("#toolbar").is_visible()

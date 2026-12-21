@@ -18,6 +18,7 @@ import {
     applyContrast,
     refreshUI,
     resetContrast,
+    initToolbarToggle,
     syncMarkerControls,
     toggleHelp,
     toggleImageSource,
@@ -189,6 +190,7 @@ function init() {
     });
 
     initTheme();
+    initToolbarToggle();
     initOptimise();
 
     // Text size and "full labels" shape the labels on the image: a change

@@ -526,6 +526,9 @@ body {
 .slider-row input[type=range] { width: 100%; }
 .lab-btn[disabled] { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 
+/* Phones only: the toggle that folds the toolbar (see the media query below) */
+.toolbar-toggle { display: none; }
+
 /* Contextual hint */
 .hint {
     display: none; margin-bottom: 1rem; padding: 0.6rem 0.9rem;
@@ -605,6 +608,8 @@ body {
         position: static; width: auto; max-height: none; overflow: visible;
         flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 0.9rem;
     }
+    .toolbar.tools-collapsed { display: none; }
+    .toolbar-toggle { display: inline-flex; justify-self: start; }
     .tool-group { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
     .tool-label { display: none; }
     .toolbar .lab-btn { justify-content: center; }

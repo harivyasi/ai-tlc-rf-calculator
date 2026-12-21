@@ -12,6 +12,7 @@ import { notify } from "./ui-kit.js";
 import { commitChange, pointerCanvas, redrawCanvas } from "./canvas.js";
 import { cleanText } from "./annotation-file.js";
 import { labelField } from "./labels.js";
+import { flashHint, hasMinAndMax } from "./ui.js";
 import { fillDatalist, rememberEntry } from "./plate-fields.js";
 
 // --- Line-type predicate (was repeated inline throughout) -----------------
@@ -206,6 +207,13 @@ export function drawSpot(event) {
     const p = pointerCanvas(event);
     const ox = p.x * window.scaleFactor;
     const oy = p.y * window.scaleFactor;
+    if (hasMinAndMax()) {
+        const ys = state.lines.filter((l) => l.type === "min" || l.type === "max").map((l) => l.y);
+        if (oy < Math.min(...ys) || oy > Math.max(...ys)) {
+            flashHint("Spots must lie between the Min and Max lines.");
+            return;
+        }
+    }
     if (!addSpot(ox, oy)) {
         notify("Spot already exists here.", "warning");
         return;

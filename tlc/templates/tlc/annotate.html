@@ -119,7 +119,7 @@
                             <p><strong>This tool was not opened from the ELN.</strong></p>
                             <ul class="eln-help-list">
                                 <li>Images come from, and results go back to, Chemotion ELN only when the tool is opened from the ELN.</li>
-                                <li>For that, the ELN needs "TLC Rf Analyser" registered as a third-party app. Then open the plate image attachment in the ELN and choose this tool.</li>
+                                <li>For that, the ELN needs "TLC RF Calculator" registered as a third-party app. Then open the plate image attachment in the ELN and choose this tool.</li>
                                 <li>If it is not listed in your ELN, ask your ELN administrator to register it.</li>
                                 <li>"Send to ELN" appears only when the image was opened from the ELN.</li>
                             </ul>
@@ -164,7 +164,9 @@
 
         <!-- Analysis: tools beside the plate, the results next to it. -->
         <div class="work-area" id="work-area">
-            <div class="toolbar" id="toolbar" role="toolbar" aria-label="Analysis tools">
+            <!-- Phones only (CSS): folds the toolbar away so the plate is in view. -->
+            <button type="button" id="toolbar-toggle" class="lab-btn btn-lab-outline toolbar-toggle" aria-expanded="false" aria-controls="toolbar">Tools</button>
+            <div class="toolbar tools-collapsed" id="toolbar" role="toolbar" aria-label="Analysis tools">
                 <div class="tool-group">
                     <span class="tool-label">Lines</span>
                     <button class="lab-btn btn-lab-secondary" data-action="autoDetectLines" id="detect-lines-btn" title="Suggest the Min (baseline) and Max (solvent front) lines with the trained model TLC-LineDet. A suggestion, not a measurement: check both and drag them into place. If only one line is found, the other is an estimate, drawn dashed until you move it." disabled>
