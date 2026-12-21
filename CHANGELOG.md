@@ -63,6 +63,7 @@ gives identical detection results.
   first, within a lane.
 
 ### Added
+- Visualisation suggestions include ceric ammonium molybdate (CAM, Hanessian's stain) next to Seebach's reagent.
 
 - **Image Optimisation**: after a photo is loaded, four draggable corners
   mark the plate; the server (`POST /optimise-image/`) cuts it out, optionally

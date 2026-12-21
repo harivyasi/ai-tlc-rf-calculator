@@ -2147,7 +2147,7 @@ def test_plate_fields_offer_suggestions_and_join_the_visualisation(page, servers
         "RP-18 silica gel 60 F254 (reversed phase)",
         "aluminium oxide 60 F254, basic",
     ]
-    assert page.locator("#visualisation-list input[type=checkbox]").count() == 9
+    assert page.locator("#visualisation-list input[type=checkbox]").count() == 10
     assert page.get_attribute("#mobile-phase", "list") == "mobile-phase-list"
 
     canvas = _load_with_min_max(page, servers["new"], test_image_path)

@@ -177,7 +177,7 @@ def test_plate_field_lists_join_and_split_the_visualisation(page, servers):
         "splitFree": {"values": ["ninhydrin"], "free": "a; b"},
         "empty": {"values": [], "free": ""},
         "missing": ["stationary phase", "visualisation"],
-        "fixed": [3, 3, 9],
+        "fixed": [3, 3, 10],
     }
 
 

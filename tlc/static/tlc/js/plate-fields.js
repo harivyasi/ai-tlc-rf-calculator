@@ -29,6 +29,7 @@ export const VISUALISATIONS = [
     { label: "UV light, 254 nm (fluorescence quenching)", value: "UV light, 254 nm" },
     { label: "UV light, 366 nm (fluorescence)", value: "UV light, 366 nm" },
     { label: "Seebach's reagent (phosphomolybdic acid/cerium(IV) sulfate)", value: "Seebach's reagent" },
+    { label: "ceric ammonium molybdate (CAM, Hanessian's stain)", value: "ceric ammonium molybdate" },
     { label: "ninhydrin", value: "ninhydrin" },
     { label: "vanillin/sulfuric acid", value: "vanillin/sulfuric acid" },
     { label: "potassium permanganate (KMnO4)", value: "potassium permanganate" },
