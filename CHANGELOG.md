@@ -154,7 +154,9 @@ candidates before duplicates are merged.
 - Hand cursor (`grab`, `grabbing` while dragging) over lines, labels, spots and the
   optimisation corners.
 - **Drafts**: annotations are kept in the browser as you work; loading the
-  same image again offers to restore them. Reset deletes the draft.
+  same image again offers to restore them. Reset deletes the draft. Loading
+  the original photo offers the draft on the Image Optimisation screen;
+  restoring it makes the optimised image again.
 - Tests and checks: Django unit tests (Rf rules, detection, results, image
   handling, security helpers, settings) and Playwright browser tests of the
   whole workflow, plus ruff and mypy, run in GitHub Actions on every push

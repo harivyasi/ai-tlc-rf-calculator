@@ -13,6 +13,7 @@ import { state } from "./state.js";
 import { getCookie } from "./ui-kit.js";
 import { startImageSession } from "./sources.js";
 import { sha256Hex } from "./annotation-file.js";
+import { hidePhotoDraft, offerPhotoDraft } from "./annotations-io.js";
 
 const INSET = 0.05; // handles start this far inside the photo's corners
 const MAX_CANVAS_H = 520;
@@ -190,6 +191,7 @@ export function showOptimisation(info) {
     el("opt-perspective").checked = true;
     el("opt-margin").value = "0";
     openScreen();
+    offerPhotoDraft();
 }
 
 function openScreen() {
@@ -474,7 +476,7 @@ async function originalReference() {
 
 function setBusy(on) {
     busy = on;
-    ["optimise-skip", "optimise-proceed", "opt-turn-cw", "opt-turn-ccw", "opt-perspective", "opt-margin"].forEach(
+    ["optimise-skip", "optimise-proceed", "opt-turn-cw", "opt-turn-ccw", "opt-perspective", "opt-margin", "opt-draft-restore", "opt-draft-discard"].forEach(
         (id) => (el(id).disabled = on),
     );
     el("optimise-proceed").textContent = on ? "Working…" : "Proceed with TLC Analysis";
@@ -612,6 +614,7 @@ function goBack() {
     if (!orig) return;
     hasWorking = false;
     keepPlate = true;
+    hidePhotoDraft(); // offered when a photo is loaded, not for the work just left
     openScreen(); // with the settings used last
 }
 

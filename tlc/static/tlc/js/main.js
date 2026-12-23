@@ -67,9 +67,11 @@ import {
 } from "./plate-fields.js";
 import {
     discardDraft,
+    discardPhotoDraft,
     handleAnnotationsFile,
     openAnnotations,
     restoreDraft,
+    restorePhotoDraft,
     saveAnnotations,
 } from "./annotations-io.js";
 import { initOptimise } from "./optimise.js";
@@ -91,7 +93,9 @@ const ACTIONS = {
     togglePlateDetails,
     resetContrast,
     restoreDraft,
+    restorePhotoDraft,
     discardDraft,
+    discardPhotoDraft,
     openAnnotations,
     saveAnnotations,
     addMinLine,

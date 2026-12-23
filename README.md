@@ -90,8 +90,10 @@ Spots outside that range are left out.
   **Ctrl+Y** (**Ctrl+Shift+Z**).
 - **Your work is kept.** The annotations of each image are saved in your
   browser as you go. If the page is reloaded, loading the same photo again
-  offers to restore them. **Reset** clears the annotations and that saved
-  copy.
+  offers to restore them, on the Image Optimisation screen: **Restore** makes
+  the optimised image again as before, so the corners need not be set again.
+  After **Skip image optimisation**, the offer comes after skipping again.
+  **Reset** clears the annotations and that saved copy.
 - **Annotations file.** The downloaded *Annotations* file (JSON) holds the
   lines, spots, labels, how the image was optimised, the marker settings and
   the plate description. To check a result later or continue it, load the

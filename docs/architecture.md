@@ -299,7 +299,12 @@ the same image. Any other image is refused, naming the expected photo.
 
 The annotations are also kept in `localStorage` after every change as a draft
 keyed by the image hash. A draft is only ever *offered* (Restore / Discard), never restored by
-itself; Reset deletes it; the newest 20 are kept. The image is hashed in the
+itself; Reset deletes it; the newest 20 are kept. A draft of an optimised
+image is also offered on the Image Optimisation screen when its photo
+(`optimisation.originalSha256`) is loaded: Restore makes the working image
+again as Open annotations does, then applies the draft; Discard deletes it and
+offers the next older one of that photo, if any. An ignored offer keeps the
+draft, as another crop is saved under another hash. The image is hashed in the
 browser (`crypto.subtle`); without it, drafts are off.
 
 ### Exports: one name, one ZIP

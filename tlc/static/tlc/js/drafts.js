@@ -5,6 +5,13 @@
  * draft in a banner -- it is never restored by itself. Reset and Discard
  * delete it. Only the newest MAX_DRAFTS are kept.
  *
+ * A hand-set crop can hardly be repeated to the pixel, so a draft of an
+ * optimised image is also found by its photo (`optimisation.originalSha256`)
+ * and offered on the Image Optimisation screen. An offer that is ignored
+ * loses nothing: another crop has another hash, so its work is saved beside
+ * the old draft (never over it), and the old one is offered again, after any
+ * newer one, the next time the photo is loaded.
+ *
  * Storage can be missing or full (private windows, quotas); every access is
  * guarded and failure only means no draft.
  */
@@ -12,7 +19,7 @@
 "use strict";
 
 import { state } from "./state.js";
-import { serialize, validate } from "./annotation-file.js";
+import { canRemake, serialize, validate } from "./annotation-file.js";
 
 const PREFIX = "tlc-draft:";
 const INDEX = "tlc-draft-index"; // [{ sha, saved }], newest last
@@ -81,10 +88,8 @@ export function saveDraft() {
     writeIndex(index);
 }
 
-// The saved draft for the current image, validated, or null.
-export function findDraft() {
-    const sha = state.imageSha256;
-    if (!sha) return null;
+// The saved draft under a hash, validated, or null.
+function readDraft(sha) {
     let data;
     try {
         data = JSON.parse(localStorage.getItem(PREFIX + sha) || "null");
@@ -100,6 +105,25 @@ export function findDraft() {
     return checked.data;
 }
 
-export function deleteDraft() {
-    if (state.imageSha256) forget(state.imageSha256);
+// The saved draft for the current image, or null.
+export function findDraft() {
+    return state.imageSha256 ? readDraft(state.imageSha256) : null;
+}
+
+// The drafts whose working image can be made again from this photo, newest
+// first, as [{sha, data}]. Skipped optimisation is left to findDraft: the same
+// photo gives the same working image again.
+export function findPhotoDrafts(photoSha) {
+    if (!photoSha) return [];
+    return readIndex()
+        .reverse()
+        .map((entry) => ({ sha: entry.sha, data: readDraft(entry.sha) }))
+        .filter(({ data }) => {
+            const record = data && data.optimisation;
+            return canRemake(record) && !record.skip && record.originalSha256 === photoSha;
+        });
+}
+
+export function deleteDraft(sha = state.imageSha256) {
+    if (sha) forget(sha);
 }
