@@ -3,7 +3,8 @@
  * working image's identity, how it was optimised, the plate description,
  * Min/Max, markers with their one label (and where it is moved to, or that it
  * is hidden), how spots are drawn, and each
- * spot with how it was placed -- as one versioned JSON.
+ * spot with how it was placed (and, for a detected one, its box size) -- as one
+ * versioned JSON.
  *
  * One format, three uses:
  *  - Export: downloaded or uploaded to the ELN next to the CSV;
@@ -12,13 +13,14 @@
  *
  * The image itself is not in the file; its SHA-256 (of the working image, the
  * plate as optimised) ties the file to it, and `optimisation.originalSha256`
- * ties it to the photo.
+ * ties it to the photo, from which the working image can be made again.
  *
  * Optional fields (a file without them reads as before): `plate` {mobilePhase,
  * stationaryPhase, visualisation} (free text; older files had the first two at
  * the top level), `markers` {radius, circles, dots, numbers}, `optimisation` (what
  * the optimisation step made of the photo), and `estimated` on a Min or Max
- * line that Suggest Lines guessed and nobody has moved yet, and a marker's
+ * line that Suggest Lines guessed and nobody has moved yet, a detected spot's
+ * box size `w`, `h` (working-image px), and a marker's
  * `labelOffset` {dx, dy} (working-image px) and `labelHidden`. Older files gave
  * a marker a `text` and a type (`kind`); they open with one label. Rotation and the
  * Plate Area of earlier files are gone with the working image: a file made on a
@@ -104,7 +106,13 @@ export function serialize() {
         plate: plateObject(),
         markers: { radius: markers.radius, circles: markers.circles, dots: markers.dots, numbers: markers.numbers },
         lines,
-        spots: state.spots.map((s) => ({ x: round(s.x), y: round(s.y), source: spotSource(s) })),
+        spots: state.spots.map((s) => ({
+            x: round(s.x),
+            y: round(s.y),
+            source: spotSource(s),
+            // A detected spot's box: the reach of a lone V-line depends on it.
+            ...(s.w > 0 && s.h > 0 ? { w: s.w, h: s.h } : {}),
+        })),
     };
 }
 
@@ -147,6 +155,9 @@ export function validate(data) {
         if (!spot || !finite(spot.x) || !finite(spot.y) || !(spot.source in SOURCES)) {
             return { error: "The annotation file has an invalid spot." };
         }
+        if ([spot.w, spot.h].some((v) => v !== undefined && !(finite(v) && v > 0))) {
+            return { error: "The annotation file has an invalid spot." };
+        }
     }
     const plate = data.plate === undefined || data.plate === null ? data : data.plate;
     if (typeof plate !== "object" || Array.isArray(plate)) {
@@ -178,6 +189,18 @@ export function validate(data) {
     return { data };
 }
 
+// Whether a file's record says enough to make its working image from the photo.
+export function canRemake(record) {
+    if (!record || typeof record.originalSha256 !== "string") return false;
+    if (record.skip === true) return true;
+    const c = record.corners;
+    return (
+        Array.isArray(c) &&
+        c.length === 4 &&
+        c.every((p) => Array.isArray(p) && p.length === 2 && p.every(finite))
+    );
+}
+
 // Whether a file belongs to the loaded image: "same", "different", or
 // "unknown" (a hash is missing on either side).
 export function imageMatch(data) {
@@ -206,7 +229,9 @@ export function applyAnnotations(data) {
     });
     state.spots = data.spots.map((spot) => {
         const [auto, moved] = SOURCES[spot.source];
-        return { id: id++, x: spot.x, y: spot.y, auto, moved };
+        const out = { id: id++, x: spot.x, y: spot.y, auto, moved };
+        if (spot.w && spot.h) Object.assign(out, { w: spot.w, h: spot.h });
+        return out;
     });
     const plate = data.plate || data; // older files kept the phases at the top level
     state.mobilePhase = cleanText(plate.mobilePhase);

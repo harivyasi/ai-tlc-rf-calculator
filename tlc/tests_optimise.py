@@ -399,6 +399,22 @@ class OptimiseEndpointTests(SimpleTestCase):
         self.assertEqual(body["optimisation"]["corners"], [[0, 0], [400, 0], [400, 300], [0, 300]])
         self.assertEqual(body["optimisation"]["margin"], 0)
 
+    def test_the_record_makes_the_same_image_again(self) -> None:
+        # Opening an annotation file sends the recorded values back.
+        corners = [[100.4037, 80.2961], [300.7719, 90.0049], [290.5551, 280.1], [60.0151, 260.9]]
+        for perspective in (True, False):
+            first = self._post(
+                self._payload(corners=corners, perspective=perspective, margin=0.15)
+            ).json()
+            record = first["optimisation"]
+            again = self._post(
+                self._payload(
+                    corners=record["corners"], perspective=perspective, margin=record["margin"]
+                )
+            ).json()
+            self.assertEqual(again["optimisation"], record)
+            np.testing.assert_array_equal(self._working(again), self._working(first))
+
     def test_stored_image_reference_as_used_for_eln_images(self) -> None:
         # ELN images are copied into the media folder by /fetch-image/ and then
         # referred to by name (imageSrc, isLocalImage false), no inline data.

@@ -137,9 +137,11 @@ gives identical detection results.
 - Clicking a results row rings its spot on the annotated image as well as on
   the plate.
 - **Annotation files**: the annotations, with the plate description, marker
-  settings and optimisation, are exported as versioned JSON next to the CSV (download or ELN).
-  **Open annotations** loads one back onto the same image, checked by
-  SHA-256, to check or continue a result.
+  settings, optimisation and each detected spot's box size, are exported as
+  versioned JSON next to the CSV (download or ELN). **Open annotations** loads
+  one to check or continue a result: with the original photo loaded, the photo
+  is optimised again as the file records; the optimised image itself is used
+  as it is. Images are checked by SHA-256, and a different one is refused.
 - Hand cursor (`grab`, `grabbing` while dragging) over lines, labels, spots and the
   optimisation corners.
 - **Drafts**: annotations are kept in the browser as you work; loading the
@@ -172,8 +174,8 @@ gives identical detection results.
   the saved image), so they stay apart and visible on green fluorescent
   plates.
 - The image is titled *Plate* (version 1: *Original Image*). Its labels are
-  sized from the photo like those of the annotated image; the text size
-  applies to the annotated image only.
+  sized from the photo like those of the annotated image, and the text size
+  setting scales both.
 - README and developer docs (`docs/architecture.md`,
   `docs/eln-integration.md`) rewritten; the in-app Help covers the optimisation step and
   annotation files.

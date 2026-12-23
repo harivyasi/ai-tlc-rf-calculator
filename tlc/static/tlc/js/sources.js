@@ -91,7 +91,8 @@ let latestLoad = 0;
 // Called only once the image has decoded, so a failed load changes nothing.
 // `image` is the working image (see optimise.js); `optimisation` says how it
 // was made from the photo. `keepPlate` keeps the plate description when the
-// same photo is optimised again.
+// same photo is optimised again. Returns a promise that resolves once the image
+// is hashed and its draft, if any, offered.
 export function startImageSession(
     image,
     { name, label, isLocal, upload, bytes, optimisation, keepPlate = false },
@@ -106,7 +107,7 @@ export function startImageSession(
     updateExportButtons();
     collapseImageSource(label);
     refreshUI();
-    identifyImage(bytes, token); // then offer a saved draft, if any
+    return identifyImage(bytes, token); // then offer a saved draft, if any
 }
 
 function loadLocalImage(dataURL, fileName, file, load) {
@@ -116,7 +117,8 @@ function loadLocalImage(dataURL, fileName, file, load) {
     image.onload = () => {
         if (load !== latestLoad) return; // superseded by a later pick
         collapseImageSource(fileName);
-        showOptimisation({ image, name: fileName, label: fileName, isLocal: true, upload });
+        const bytes = () => file.arrayBuffer();
+        showOptimisation({ image, name: fileName, label: fileName, isLocal: true, upload, bytes });
         notify('Image "' + fileName + '" loaded.', "success");
     };
     image.onerror = () => notify("Failed to load image. Please try again.", "error");
@@ -140,7 +142,8 @@ function loadELNImage() {
                     image.onload = () => {
                         if (load !== latestLoad) return; // superseded by a later pick
                         collapseImageSource("ELN image");
-                        showOptimisation({ image, name: "", label: "ELN image", isLocal: false, upload: null });
+                        const bytes = () => fetch(src).then((r) => (r.ok ? r.arrayBuffer() : null));
+                        showOptimisation({ image, name: "", label: "ELN image", isLocal: false, upload: null, bytes });
                     };
                     image.onerror = () => notify("Error loading ELN image.", "error");
                     image.src = src;

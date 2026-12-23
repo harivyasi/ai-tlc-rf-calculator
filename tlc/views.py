@@ -23,6 +23,7 @@ import io
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -280,60 +281,6 @@ def _read_body(response: requests.Response, deadline: float) -> bytes | None:
     return b"".join(chunks)
 
 
-def _rotate_image(image: np.ndarray, rotation: int) -> np.ndarray:
-    """Rotate ``image`` clockwise by ``rotation`` degrees (0/90/180/270)."""
-    if rotation == 90:
-        return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
-    if rotation == 180:
-        return cv2.rotate(image, cv2.ROTATE_180)
-    if rotation == 270:
-        return cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    return image
-
-
-MAX_FINE_ROTATION = 45.0
-
-
-def _fine_rotate(image: np.ndarray, degrees: float) -> np.ndarray:
-    """Straighten by ``degrees`` clockwise about the centre, keeping the size.
-
-    Same width and height as the input: the photo's corners fall outside the
-    frame and the uncovered corners are white. The browser draws the same
-    turn about the canvas centre, so a point the user marks keeps its
-    coordinates. ``cv2`` counts angles counter-clockwise, hence the sign, and
-    indexes pixel centres, hence the centre at ``(w - 1) / 2``.
-    """
-    if degrees == 0:
-        return image
-    height, width = image.shape[:2]
-    matrix = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), -degrees, 1.0)
-    return cv2.warpAffine(
-        image,
-        matrix,
-        (width, height),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(255, 255, 255),
-    )
-
-
-def _parse_fine_rotation(raw: Any) -> float:
-    """The fine-tune angle (clockwise degrees, one decimal, within ±45), else 0."""
-    value = _number(raw)
-    if value is None or abs(value) > MAX_FINE_ROTATION:
-        return 0.0
-    return round(value, 1)
-
-
-def _parse_rotation(raw: Any) -> int:
-    """Return a valid clockwise rotation (0/90/180/270), else 0."""
-    try:
-        rotation = int(raw) % 360
-    except TypeError, ValueError:
-        return 0
-    return rotation if rotation in (0, 90, 180, 270) else 0
-
-
 @dataclass(frozen=True)
 class _ImageSource:
     """A request's image, checked from its header only (nothing decoded yet)."""
@@ -344,7 +291,7 @@ class _ImageSource:
     raw: bytes | None = None  # sent inline (local image, fallback path)
     path: str | None = None  # stored in MEDIA_ROOT
 
-    def job_bytes(self, kind: str, fine_rotation: bool = False) -> int:
+    def job_bytes(self, kind: str) -> int:
         """Memory a ``kind`` of job ("lines", "spots", "render") needs on it;
         inline bytes are held while decoding."""
         return admission.job_bytes(
@@ -352,7 +299,6 @@ class _ImageSource:
             self.height,
             kind=kind,
             cached=self.path is not None and imagecache.contains(self.path),
-            fine_rotation=fine_rotation,
             load_models=not models_loaded(),
             extra=2 * len(self.raw) if self.raw is not None else 0,
         )
@@ -437,21 +383,15 @@ def _open_image_source(
     return _ImageSource(os.path.basename(image_src), info[1], info[2], path=image_path), None
 
 
-def _load_image(source: _ImageSource, rotation: int, fine: float) -> np.ndarray | None:
-    """Decode (or take from the cache) and rotate a checked image.
+def _load_image(source: _ImageSource) -> np.ndarray | None:
+    """Decode (or take from the cache) a checked image.
 
-    ``rotation`` is the preset (0/90/180/270, exact); ``fine`` the deskew
-    angle on top. The result may be read-only (a cached image); copy it
-    before drawing.
+    The result may be read-only (a cached image); copy it before drawing.
     """
     if source.raw is not None:
-        image = _decode_image_bytes(source.raw)
-    else:
-        assert source.path is not None
-        image = imagecache.load(source.path, _decode_image_bytes)
-    if image is None:
-        return None
-    return _fine_rotate(_rotate_image(image, rotation), fine)
+        return _decode_image_bytes(source.raw)
+    assert source.path is not None
+    return imagecache.load(source.path, _decode_image_bytes)
 
 
 def _busy() -> JsonResponse:
@@ -476,14 +416,13 @@ def _run_image_job(
     if error is not None:
         return error
     assert source is not None
-    fine = _parse_fine_rotation(data.get("fineRotation"))
 
     def needed() -> int:  # re-estimated while waiting: the image may get cached
-        return source.job_bytes(kind, fine_rotation=bool(fine))
+        return source.job_bytes(kind)
 
     try:
         with admission.admit(needed, release=lambda: imagecache.release(keep=source.path)):
-            image = _load_image(source, _parse_rotation(data.get("rotation")), fine)
+            image = _load_image(source)
             if image is None:
                 message = (
                     "Could not decode the uploaded image."
@@ -751,8 +690,7 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
         if error is not None:
             return error
         assert source is not None
-        width = _working_width(source, _parse_rotation(data.get("rotation")))
-        rows = results.build_rows(retained, markers, width)
+        rows = results.build_rows(retained, markers, source.width)
         return JsonResponse(
             {"rf_values": _public(rows), "details": _details(rows, extras["plate"])}
         )
@@ -768,11 +706,6 @@ def _box(spot: dict[str, Any]) -> tuple[float, float] | None:
     """The detected box's ``(width, height)`` if the spot carries one."""
     w, h = _number(spot.get("w")), _number(spot.get("h"))
     return (w, h) if w and h and w > 0 and h > 0 else None
-
-
-def _working_width(source: _ImageSource, rotation: int) -> int:
-    """Width of the rotated image, from its header (a deskew keeps the frame)."""
-    return source.height if rotation in (90, 270) else source.width
 
 
 def _public(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -876,14 +809,6 @@ def _parse_extras(data: dict[str, Any]) -> dict[str, Any] | JsonResponse:
     return {"optimisation": optimisation, "plate": plate, "marks": marks}
 
 
-def _rotation_text(data: dict[str, Any]) -> str:
-    preset = _parse_rotation(data.get("rotation"))
-    fine = _parse_fine_rotation(data.get("fineRotation"))
-    if not fine:
-        return f"{preset} degrees clockwise"
-    return f"{preset} {'+' if fine > 0 else '-'} {abs(fine)} degrees clockwise"
-
-
 def _optimisation_text(optimisation: dict[str, Any] | None) -> str:
     if optimisation is None or optimisation.get("skip"):
         return "none"
@@ -901,7 +826,6 @@ def _metadata(
     source: _ImageSource, data: dict[str, Any], extras: dict[str, Any]
 ) -> list[tuple[str, str]]:
     """How a result was made, for the CSV's "#" lines (SI 10.3 / 11.4)."""
-    region = _parse_region(data.get("plateRegion"))
     plate, optimisation, marks = extras["plate"], extras["optimisation"], extras["marks"]
     working_name = results.clean_label(data.get("imageName")) or source.base_name
     original = optimisation or {}
@@ -916,8 +840,6 @@ def _metadata(
         ("working image", working_name),
         ("working image sha256", source.sha256()),
         ("optimisation", _optimisation_text(optimisation)),
-        ("rotation", _rotation_text(data)),
-        ("plate area", "x={}, y={}, width={}, height={}".format(*region) if region else "none"),
         (
             "spot markers",
             f"circles {'on' if marks['circles'] else 'off'}, "
@@ -1301,7 +1223,12 @@ def optimise_image(request: HttpRequest) -> JsonResponse:
                 corners = optimise.parse_corners(data.get("corners"), width, height)
             except optimise.OptimiseError as exc:
                 return JsonResponse({"error": str(exc)}, status=400)
-            expanded, applied = optimise.expand(corners, width, height, requested_margin or 0.0)
+            # The image is made from exactly the recorded (rounded) values, so an
+            # annotation file's record makes the same image again.
+            corners = np.round(corners.astype(np.float64), 2).astype(np.float32)
+            _, applied = optimise.expand(corners, width, height, requested_margin or 0.0)
+            applied = math.floor(applied * 1e4 + 1e-6) / 1e4
+            expanded, _ = optimise.expand(corners, width, height, applied)
             working = optimise.optimise(image, expanded, perspective)
         ok, encoded = cv2.imencode(".png", working)
         if not ok:
@@ -1318,7 +1245,7 @@ def optimise_image(request: HttpRequest) -> JsonResponse:
                     "corners": [[round(float(x), 2), round(float(y), 2)] for x, y in corners],
                     # On skip nothing is warped: the photo's own frame, no straightening.
                     "perspective": False if skip else perspective,
-                    "margin": round(applied, 4),
+                    "margin": applied,
                     "originalSha256": source.sha256(),
                     "originalName": results.clean_label(data.get("imageName")) or source.base_name,
                 },

@@ -90,9 +90,13 @@ Spots outside that range are left out.
   copy.
 - **Annotations file.** The downloaded *Annotations* file (JSON) holds the
   lines, spots, labels, how the image was optimised, the marker settings and
-  the plate description. **Open annotations** loads it
-  back onto the same photo, to check a result later or continue it. It is
-  refused for a different photo.
+  the plate description. To check a result later or continue it, load the
+  original photo and press **Open annotations** (on the Image Optimisation
+  screen or after it): the photo is optimised again as recorded in the file,
+  and the annotations are placed on it. A file made with **Skip image
+  optimisation** opens the same way. If you have the optimised image itself,
+  load that instead; it is used as it is. A different image is refused, with
+  the name of the expected photo.
 - **What the CSV records.** Lines starting with `#` come first: the
   measurement, mobile and stationary phase, visualisation, app version, the
   photo's name and checksum, the working image's checksum, how it was
@@ -104,8 +108,8 @@ Spots outside that range are left out.
 - **Labels on the image.** By default each spot carries its number. Tick
   **full labels** to add its Rf, compound and lane. Labels on the plate are
   sized from the photo, as on the saved image. **Text size** (10–500%)
-  scales the text of the saved image; changing it or **full labels** redraws
-  the annotated image without a recalculation.
+  scales the text on the plate and on the saved image; changing it or **full
+  labels** redraws the labels without a recalculation.
 - **Contrast** (toolbar) changes only how the plate is shown. It does not
   change the image that is measured or detected, and it is not saved.
 - **Help** (toolbar) has a short step-by-step reminder. Light and dark themes

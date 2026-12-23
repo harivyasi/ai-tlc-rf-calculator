@@ -8,7 +8,8 @@
 
 import { state } from "./state.js";
 import { notify } from "./ui-kit.js";
-import { annotationsBlob, applyAnnotations, imageMatch, sha256Hex, validate } from "./annotation-file.js";
+import { annotationsBlob, applyAnnotations, canRemake, imageMatch, sha256Hex, validate } from "./annotation-file.js";
+import { isOptimising, photoSha256, remakeWorkingImage, useAsWorkingImage } from "./optimise.js";
 import { deleteDraft, findDraft } from "./drafts.js";
 import { commitChange } from "./canvas.js";
 import { syncMarkerControls, syncPlateInfo } from "./ui.js";
@@ -30,7 +31,7 @@ export function beginImage(name) {
 // `bytes` resolves to an ArrayBuffer; a stale token (another image loaded
 // meanwhile) is ignored.
 export function identifyImage(bytes, token) {
-    Promise.resolve(bytes)
+    return Promise.resolve(bytes)
         .then((buffer) => (buffer ? sha256Hex(buffer) : null))
         .then((sha) => {
             if (token !== state.imageToken) return;
@@ -91,8 +92,10 @@ export function discardDraft() {
 }
 
 // --- Open an annotation file --------------------------------------------------
+// The file is opened on the loaded photo (on the optimisation screen) or on the
+// working image made from it (in the analysis).
 export function openAnnotations() {
-    if (!state.image) {
+    if (!isOptimising() && !state.image.naturalWidth) {
         notify("Load the image first, then open its annotations.", "warning");
         return;
     }
@@ -118,25 +121,70 @@ export function handleAnnotationsFile(event) {
                 notify(checked.error, "error");
                 return;
             }
-            const match = imageMatch(checked.data);
-            if (match === "different") {
-                const name = checked.data.image && checked.data.image.name;
-                notify(
-                    "These annotations belong to a different image" + (name ? ' ("' + name + '")' : "") + ".",
-                    "error",
-                );
-                return;
-            }
-            hideDraftBanner();
-            replaceAnnotations(checked.data);
-            notify(
-                match === "same"
-                    ? "Annotations opened."
-                    : "Annotations opened. The image could not be checked against them.",
-                match === "same" ? "success" : "warning",
+            return openChecked(checked.data).catch((error) =>
+                notify(error.message || "The annotations could not be opened.", "error"),
             );
         })
         .catch(() => notify("Could not read the file.", "error"));
+}
+
+// Apply a file only to the working image it was made on: the loaded one, or
+// one made again from the loaded photo as the file records.
+async function openChecked(data) {
+    const record = data.optimisation || null;
+    const working = data.image && data.image.sha256;
+    if (isOptimising()) {
+        const photo = await photoSha256();
+        if (photo && photo === working) {
+            // The chosen photo is the working image itself.
+            await openOnNewSession(await useAsWorkingImage(record), data);
+        } else if (canRemake(record) && (!photo || photo === record.originalSha256)) {
+            await openOnNewSession(await remakeWorkingImage(record), data);
+        } else if (photo && (working || (record && record.originalSha256))) {
+            refuse(data);
+        } else {
+            notify("Choose Proceed or Skip image optimisation first, then open the annotations.", "warning");
+        }
+        return;
+    }
+    const match = imageMatch(data);
+    if (match !== "same" && canRemake(record) && !record.skip) {
+        if ((await photoSha256()) === record.originalSha256) {
+            await openOnNewSession(await remakeWorkingImage(record), data);
+        } else {
+            refuse(data);
+        }
+    } else if (match === "different") {
+        refuse(data);
+    } else if (match === "same") {
+        apply(data, "Annotations opened.", "success");
+    } else {
+        apply(data, "Annotations opened. The image could not be checked against them.", "warning");
+    }
+}
+
+// `session` is null if nothing was started (busy, or another photo was loaded).
+async function openOnNewSession(session, data) {
+    if (!session) return;
+    await session.identified;
+    if (session.token === state.imageToken) apply(data, "Annotations opened.", "success");
+}
+
+function apply(data, message, kind) {
+    hideDraftBanner();
+    replaceAnnotations(data);
+    notify(message, kind);
+}
+
+function refuse(data) {
+    const record = data.optimisation;
+    let name = (record && record.originalName) || (data.image && data.image.name) || "";
+    if (/^[0-9a-f]{32}\.\w+$/.test(name)) name = ""; // an ELN image's stored name
+    notify(
+        "These annotations belong to a different image" + (name ? ' ("' + name + '")' : "") +
+            ". Load that image and open them again.",
+        "error",
+    );
 }
 
 // --- Export -----------------------------------------------------------------

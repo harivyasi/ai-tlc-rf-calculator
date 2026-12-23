@@ -110,7 +110,7 @@
                         </button>
                         <button id="local-source-btn" class="lab-btn btn-lab-outline flex-1"
                                 data-action="selectImageSource" data-arg="local"
-                                title="Upload a plate image from your computer (JPG or PNG, under 10 MB).">
+                                title="Upload a plate image from your computer (JPG, PNG, WebP, BMP or GIF, up to {{ max_image_mb }} MB).">
                             <svg class="icon"><use href="#i-upload"/></svg> Upload local
                         </button>
                     </div>
@@ -356,7 +356,8 @@
                     plate is shown: not the image that is measured, detected or saved.</p>
                 <p class="muted text-sm">Your annotations are kept in this browser as you work: loading the
                     same photo again offers to restore them. <strong>Annotations</strong> (export) saves them
-                    as a file; <strong>Open annotations</strong> loads such a file back onto the same photo.</p>
+                    as a file; <strong>Open annotations</strong> loads such a file back onto the same photo,
+                    which is optimised again as recorded in the file.</p>
                 <p class="muted text-sm">Suggested lines and spots are <strong>candidates</strong> from two
                     trained models (TLC-LineDet and TLC-SpotDet). They can be wrong or miss a spot: review them
                     before you rely on the values.</p>

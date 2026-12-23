@@ -30,7 +30,7 @@ from django.urls import reverse
 from PIL import Image
 
 from config.env import csrf_origins_from_hosts, env_bool, env_int, env_list, host_of
-from tlc import admission, detection, imagecache, media, results
+from tlc import admission, imagecache, media, results
 from tlc.detection import assign_lines
 from tlc.views import (
     _decode_data_url,
@@ -250,26 +250,34 @@ class CalculateRfTests(SimpleTestCase):
         self.assertTrue(np.all(annotated[50:450, 50] == results._BLUE, axis=1).any(), "V-line")
         self.assertTrue(np.all(annotated == results._ORANGE, axis=2).any(), "spot ring")
 
-    def test_rotation_is_applied_to_output(self) -> None:
-        # A 400x600 image rotated 90° must produce a 600x400 annotated output.
-        payload = {
-            "isLocalImage": True,
-            "imageData": _png_data_url(width=400, height=600),
-            "imageSrc": "sample.png",
-            "rotation": 90,
-            "lines": [{"type": "min", "y": 350}, {"type": "max", "y": 50}],
-            "spots": [{"x": 300, "y": 200}],  # in rotated (600x400) space -> RF 0.5
-        }
-        response = self.client.post(
-            reverse("calculate_rf"), data=payload, content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)
-        body = response.json()
-        self.assertEqual(body["rf_values"][0]["rf"], 0.5)
-        name = body["annotated_image_url"].split("/")[-1]
-        annotated = cv2.imread(os.path.join(settings.MEDIA_ROOT, name))
-        assert annotated is not None
-        self.assertEqual(annotated.shape[:2], (400, 600))  # rotated dimensions
+    def test_old_rotation_and_plate_area_fields_are_ignored(self) -> None:
+        # Sent by clients of earlier versions; any value must be harmless.
+        for rotation, fine, region in (
+            (90, 10, {"x": 1, "y": 2, "width": 3, "height": 4}),
+            ("sideways", "x", "everywhere"),
+            (None, [], {"x": "a"}),
+        ):
+            payload = {
+                "isLocalImage": True,
+                "imageData": _png_data_url(width=400, height=600),
+                "rotation": rotation,
+                "fineRotation": fine,
+                "plateRegion": region,
+                "lines": [{"type": "min", "y": 350}, {"type": "max", "y": 50}],
+                "spots": [{"x": 300, "y": 200}],
+            }
+            response = _post_json(self.client, "calculate_rf", payload)
+            self.assertEqual(response.status_code, 200, payload)
+            body = response.json()
+            self.assertEqual(body["rf_values"][0]["rf"], 0.5)
+            name = body["annotated_image_url"].split("/")[-1]
+            annotated = cv2.imread(os.path.join(settings.MEDIA_ROOT, name))
+            assert annotated is not None
+            self.assertEqual(annotated.shape[:2], (600, 400))  # not turned
+            csv_name = body["csv_url"].split("/")[-1]
+            with open(os.path.join(settings.MEDIA_ROOT, csv_name), encoding="utf-8") as fh:
+                meta = _read_csv(fh.read())[0]
+            self.assertFalse({"rotation", "plate area"} & set(meta), meta)
 
     def test_missing_min_max_lines_is_rejected(self) -> None:
         payload = {
@@ -974,10 +982,7 @@ class AdmissionTests(SimpleTestCase):
         self.assertEqual(admission.job_bytes(6120, 8160), 16 * mp50)
         self.assertEqual(admission.job_bytes(6120, 8160, cached=True), 7 * mp50)
         self.assertEqual(admission.job_bytes(6120, 8160, kind="lines", cached=True), 2 * mp50)
-        self.assertEqual(
-            admission.job_bytes(6120, 8160, kind="spots", cached=True, fine_rotation=True),
-            8 * mp50,
-        )
+        self.assertEqual(admission.job_bytes(6120, 8160, kind="spots", cached=True), 5 * mp50)
 
     def test_reserve_is_at_most_a_tenth_of_the_total(self) -> None:
         mock.patch.stopall()  # this test sets the totals itself
@@ -1240,8 +1245,6 @@ class ProvenanceTests(SimpleTestCase):
             "isLocalImage": True,
             "imageData": _png_data_url(300, 300),
             "imageName": "plate 7.jpg",
-            "rotation": 90,
-            "plateRegion": {"x": 10, "y": 20, "width": 200, "height": 250},
             "lines": [{"type": "min", "y": 250}, {"type": "max", "y": 50}],
             "spots": [
                 {"x": 100, "y": 150},
@@ -1261,8 +1264,8 @@ class ProvenanceTests(SimpleTestCase):
         meta, table, summary = _read_csv(text)
         self.assertEqual(meta["working image"], "plate 7.jpg")
         self.assertEqual(meta["original image"], "plate 7.jpg")  # not optimised
-        self.assertEqual(meta["rotation"], "90 degrees clockwise")
-        self.assertEqual(meta["plate area"], "x=10, y=20, width=200, height=250")
+        self.assertNotIn("rotation", meta)
+        self.assertNotIn("plate area", meta)
         self.assertEqual(len(meta["working image sha256"]), 64)
         self.assertEqual(meta["original image sha256"], meta["working image sha256"])
         self.assertEqual(meta["optimisation"], "none")
@@ -1415,78 +1418,6 @@ class ProvenanceTests(SimpleTestCase):
         for extra in bad:
             response = _post_json(self.client, "calculate_rf", {**_valid_payload(), **extra})
             self.assertEqual(response.status_code, 400, extra)
-
-
-class FineRotationTests(SimpleTestCase):
-    """Deskew: a turn about the centre that keeps the frame size."""
-
-    @staticmethod
-    def expected(x: float, y: float, w: int, h: int, degrees: float) -> tuple[float, float]:
-        """Where the browser's canvas puts the point (continuous coordinates)."""
-        t = np.radians(degrees)
-        cx, cy = w / 2, h / 2
-        dx, dy = x - cx, y - cy
-        return cx + dx * np.cos(t) - dy * np.sin(t), cy + dx * np.sin(t) + dy * np.cos(t)
-
-    def test_a_point_lands_where_the_canvas_shows_it(self) -> None:
-        from tlc.views import _fine_rotate
-
-        w, h = 400, 300
-        image = np.full((h, w, 3), 255, np.uint8)
-        cv2.circle(image, (300, 80), 6, (0, 0, 0), -1)  # pixel centre 300,80
-        for degrees in (3.5, -12.0, 30.0):
-            turned = _fine_rotate(image, degrees)
-            self.assertEqual(turned.shape, image.shape)
-            ys, xs = np.nonzero(turned[:, :, 0] < 128)
-            # pixel index i covers [i, i + 1): its centre is i + 0.5
-            ex, ey = self.expected(300.5, 80.5, w, h, degrees)
-            self.assertAlmostEqual(xs.mean() + 0.5, ex, delta=0.6)
-            self.assertAlmostEqual(ys.mean() + 0.5, ey, delta=0.6)
-
-    def test_uncovered_corners_are_white_and_zero_is_a_no_op(self) -> None:
-        from tlc.views import _fine_rotate
-
-        image = np.zeros((200, 300, 3), np.uint8)
-        self.assertIs(_fine_rotate(image, 0), image)
-        turned = _fine_rotate(image, 20)
-        self.assertTrue((turned[0, 0] == 255).all())
-        self.assertTrue((turned[100, 150] == 0).all())
-
-    def test_parse_fine_rotation(self) -> None:
-        from tlc.views import _parse_fine_rotation
-
-        self.assertEqual(_parse_fine_rotation(3.46), 3.5)
-        self.assertEqual(_parse_fine_rotation(-45), -45.0)
-        for bad in (45.1, "3", None, True, float("nan")):
-            self.assertEqual(_parse_fine_rotation(bad), 0.0)
-
-    def test_detection_sees_the_turned_image(self) -> None:
-        """Requests turn the image before detection, at the payload's angle."""
-        seen = []
-
-        def fake(image: np.ndarray, region: Any = None) -> dict[str, Any]:
-            seen.append(image)
-            raise detection.DetectionError("stop")
-
-        payload = {
-            "isLocalImage": True,
-            "imageData": _png_data_url(300, 200),
-            "rotation": 90,
-            "fineRotation": 10,
-        }
-        with mock.patch("tlc.views.detection.detect_lines", side_effect=fake):
-            _post_json(self.client, "detect_lines", payload)
-        (image,) = seen
-        self.assertEqual(image.shape[:2], (300, 200))  # 90 swaps; fine keeps
-        self.assertTrue((image[0, 0] == 255).all())
-
-    def test_provenance_states_both_angles(self) -> None:
-        from tlc.views import _rotation_text
-
-        self.assertEqual(_rotation_text({"rotation": 90}), "90 degrees clockwise")
-        self.assertEqual(
-            _rotation_text({"rotation": 90, "fineRotation": -2.5}), "90 - 2.5 degrees clockwise"
-        )
 
 
 class EnvHelperTests(SimpleTestCase):
@@ -1823,11 +1754,9 @@ class RenderFalseTests(SimpleTestCase):
         self.assertEqual(fast["details"], full["details"])
         self.assertIn("annotated_image_url", full)
 
-    def test_plate_region_is_only_recorded_so_both_modes_label_alike(self) -> None:
-        # plateRegion is not a crop here: the rows' frame is the whole image.
+    def test_rows_without_render_label_like_the_rendered_ones(self) -> None:
         payload = {
             **_valid_payload(),
-            "plateRegion": {"x": 100, "y": 0, "width": 50, "height": 200},
             "lines": [
                 {"type": "min", "y": 200},
                 {"type": "max", "y": 0},
@@ -1850,11 +1779,10 @@ class RenderFalseTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_a_lone_v_line_reach_uses_the_working_image_width(self) -> None:
-        # 90 degrees swaps the frame: 400 px wide after turning a 100 x 400 image.
+        # 400 px wide: the reach (4 % of the width) is 16 px.
         payload = {
             **_valid_payload(),
-            "imageData": _png_data_url(100, 400),
-            "rotation": 90,
+            "imageData": _png_data_url(400, 100),
             "render": False,
             "lines": [
                 {"type": "min", "y": 90},
@@ -2191,22 +2119,9 @@ class CalculateRfValidationTests(SimpleTestCase):
             payload["lines"], payload["spots"] = lines, spots
             self.assertEqual(self._post(payload).status_code, 400, (lines, spots))
 
-    def test_rotation_180_swaps_nothing_270_swaps_dims(self) -> None:
-        # 180° keeps WxH; 270° swaps them. Exercises both _rotate_image branches.
-        for rotation, expected in ((180, (600, 400)), (270, (400, 600))):
-            payload = _valid_payload()
-            payload["imageData"] = _png_data_url(width=400, height=600)
-            payload["rotation"] = rotation
-            response = self._post(payload)
-            self.assertEqual(response.status_code, 200)
-            name = response.json()["annotated_image_url"].split("/")[-1]
-            annotated = cv2.imread(os.path.join(settings.MEDIA_ROOT, name))
-            assert annotated is not None
-            self.assertEqual(annotated.shape[:2], expected)
-
     def test_eln_media_image_is_loaded_and_computed(self) -> None:
-        # The ELN branch: a real image already under MEDIA_ROOT is read,
-        # rotated, and used for the RF calculation (not just e2e-tested).
+        # The ELN branch: a real image already under MEDIA_ROOT is read
+        # and used for the RF calculation (not just e2e-tested).
         os.makedirs(settings.MEDIA_ROOT, exist_ok=True)
         name = "eln_source_test.png"
         path = os.path.join(settings.MEDIA_ROOT, name)

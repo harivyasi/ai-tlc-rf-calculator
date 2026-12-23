@@ -3,7 +3,8 @@
  * corners of the plate; the server cuts out (and optionally straightens) the
  * plate and returns the working image, which every later step uses. The
  * preview here is a client-side approximation of what the server makes; the
- * server's image is the real one (tlc/optimise.py).
+ * server's image is the real one (tlc/optimise.py). Opening an annotation file
+ * makes the working image again, from the settings recorded in it.
  */
 
 "use strict";
@@ -11,6 +12,7 @@
 import { state } from "./state.js";
 import { getCookie } from "./ui-kit.js";
 import { startImageSession } from "./sources.js";
+import { sha256Hex } from "./annotation-file.js";
 
 const INSET = 0.05; // handles start this far inside the photo's corners
 const MAX_CANVAS_H = 520;
@@ -18,7 +20,7 @@ const SOURCE_SIDE = 1200; // the preview samples a copy of the photo this large
 const PREVIEW_SIDE = 360;
 
 // The image being optimised, and its settings (kept for "Back to image optimisation").
-let orig = null; // {image, name, label, isLocal, upload}
+let orig = null; // {image, name, label, isLocal, upload, bytes, sha}
 let corners = []; // [[x, y] x4] in photo px: top left, top right, bottom right, bottom left
 let perspective = true;
 let margin = 0; // 0..0.15
@@ -216,6 +218,21 @@ function closeScreen() {
 
 function isOpen() {
     return !el("optimise-screen").hidden;
+}
+
+export const isOptimising = isOpen;
+
+// SHA-256 of the loaded photo; null where it cannot be computed.
+export async function photoSha256() {
+    if (!orig) return null;
+    const mine = orig;
+    if (!mine.sha) {
+        mine.sha = await mine
+            .bytes()
+            .then((buffer) => (buffer ? sha256Hex(buffer) : null))
+            .catch(() => null);
+    }
+    return mine.sha;
 }
 
 function buildSource() {
@@ -482,21 +499,16 @@ function loadImage(src) {
     });
 }
 
-async function finish(skip) {
-    if (busy || !orig) return;
-    if (!skip && validity()) return;
+// Ask the server for the working image and start its session. Resolves to
+// {token, identified} of that session, or null if nothing was started (busy, or
+// another photo was loaded meanwhile). `expectedSha` refuses a different photo.
+async function makeWorking(settings, expectedSha) {
+    if (busy || !orig) return null;
     const mine = orig;
     setBusy(true);
     el("opt-message").textContent = "";
     try {
-        const body = {
-            ...(await originalReference()),
-            imageName: mine.name || "",
-            skip,
-            corners,
-            perspective,
-            margin,
-        };
+        const body = { ...(await originalReference()), imageName: mine.name || "", ...settings };
         const response = await fetch("/optimise-image/", {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken") },
@@ -504,6 +516,9 @@ async function finish(skip) {
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || "The image could not be optimised.");
+        if (expectedSha && result.optimisation.originalSha256 !== expectedSha) {
+            throw new Error("These annotations belong to a different image.");
+        }
         // Fetched once: its bytes give the image's SHA-256, and the same bytes
         // (as a data URL) are what the page shows.
         const src = "/serve-image/?file_path=" + encodeURIComponent(result.imagePath);
@@ -514,10 +529,11 @@ async function finish(skip) {
         // A data URL, not a blob URL: the CSP allows data: images only.
         const url = await toDataUrl(new Blob([bytes], { type: "image/png" }));
         const image = await loadImage(url);
-        if (orig !== mine) return; // another image was loaded meanwhile
+        if (orig !== mine) return null; // another image was loaded meanwhile
         closeScreen();
         hasWorking = true;
-        startImageSession(image, {
+        mine.sha = result.optimisation.originalSha256;
+        const identified = startImageSession(image, {
             name: mine.name,
             label: mine.label,
             // The working image is a stored file for ELN photos too: later
@@ -529,11 +545,56 @@ async function finish(skip) {
             keepPlate: keepPlate,
         });
         updateBackButton();
-    } catch (error) {
-        el("opt-message").textContent = error.message || "The image could not be optimised.";
+        return { token: state.imageToken, identified };
     } finally {
         setBusy(false);
     }
+}
+
+function finish(skip) {
+    if (!skip && orig && validity()) return;
+    makeWorking({ skip, corners, perspective, margin }).catch((error) => {
+        el("opt-message").textContent = error.message || "The image could not be optimised.";
+    });
+}
+
+// Make the working image again from the loaded photo, as an annotation file
+// records it (no screen). Its settings become the ones "Back" shows.
+export async function remakeWorkingImage(record) {
+    const settings = record.skip
+        ? { skip: true, corners: defaultCorners(), perspective: true, margin: 0 }
+        : {
+              skip: false,
+              corners: record.corners.map((p) => p.slice()),
+              perspective: record.perspective !== false,
+              margin: Number(record.margin) || 0,
+          };
+    keepPlate = false;
+    const session = await makeWorking(settings, record.originalSha256);
+    if (session) ({ corners, perspective, margin } = settings);
+    return session;
+}
+
+// The loaded file is itself the working image: analyse it as it is. There is
+// no photo behind it, so there is no way "Back" to optimisation.
+export async function useAsWorkingImage(record) {
+    if (busy || !orig) return null;
+    const mine = orig;
+    const bytes = await mine.bytes();
+    const reference = await originalReference();
+    if (orig !== mine) return null;
+    closeScreen();
+    hasWorking = false;
+    const identified = startImageSession(mine.image, {
+        name: mine.name,
+        label: mine.label,
+        isLocal: true,
+        upload: Promise.resolve(reference.imageData ? null : reference.imageSrc),
+        bytes,
+        optimisation: record,
+    });
+    updateBackButton();
+    return { token: state.imageToken, identified };
 }
 
 // --- Back to image optimisation ---------------------------------------------

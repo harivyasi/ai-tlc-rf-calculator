@@ -18,7 +18,7 @@ final result. The logic is version 1's, from its ``auto_detect_spots`` and
   (an addition to version 1: on uncropped photos with a busy background
   the model otherwise tends to put a line on the background).
 
-All coordinates in and out are original-image pixels (after any rotation).
+All coordinates in and out are pixels of the given (working) image.
 """
 
 from __future__ import annotations

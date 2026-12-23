@@ -102,8 +102,8 @@ px.
 
 Canvas labels are sized by the saved image's rule (`plateFontPx`: the size
 `draw_annotations` uses, in image px, divided by `scaleFactor`, at least 11 px),
-so the preview and the saved image look alike; the text-size setting applies
-to the saved image only.
+so the preview and the saved image look alike; the text-size setting scales
+both.
 
 ### Image Optimisation (`optimise.js`, `tlc/optimise.py`)
 
@@ -133,7 +133,8 @@ at least 1 % of it.
 The response is `{imagePath, width, height, optimisation}`; `optimisation` is
 `{skip, corners, perspective, margin, originalSha256, originalName}`. On skip it
 records `skip: true`, the photo's four frame corners, `perspective: false` and
-`margin: 0`, whatever was requested. The working image is stored as a PNG under
+`margin: 0`, whatever was requested. Otherwise the image is made from exactly
+the recorded values (corners to 0.01 px, applied margin to 0.0001). The working image is stored as a PNG under
 a random name; its SHA-256 (hashed in the browser) is the image identity for
 drafts and annotation files, and `originalSha256` ties it to the photo. The page
 fetches the working image once and shows it from a data URL (the CSP allows
@@ -274,14 +275,23 @@ redo a result: the working image's name and SHA-256, `optimisation` (how it was
 made from the photo), the plate description (`plate`: mobile phase, stationary
 phase, visualisation), `markers` (`radius`, `circles`, `dots`, `numbers`), Min/Max (with
 `estimated` while a line is a guess), the other marker lines and the spots with
-their source. A marker line carries one `label`, and optionally `labelOffset`
+their source (a detected spot also its box size `w`, `h`). A marker line carries one `label`, and optionally `labelOffset`
 (`{dx, dy}`, working-image px, from the default place) and `labelHidden`; files
 written before this had `text` and `kind`, read as one label (the text, else
 the type). The plate description, markers, optimisation, label position and
-`estimated` are optional, so an older file still opens and the version stays 1. It is exported next to the CSV (download or ELN),
-opened back onto the same image (checked by SHA-256, refused for another),
-and kept in `localStorage` after every change as a draft keyed by the image
-hash. A draft is only ever *offered* (Restore / Discard), never restored by
+`estimated` and the spot boxes are optional, so an older file still opens and
+the version stays 1. It is exported next to the CSV (download or ELN).
+
+**Open annotations** (`annotations-io.js`) applies a file only to the working
+image it was made on, checked by SHA-256. If the loaded image is that working
+image it is used as it is. If it is the original photo
+(`optimisation.originalSha256`), `/optimise-image/` makes the working image
+again from the recorded corners, perspective and margin, without the screen;
+the server rounds corners and margin before using them, so the record makes
+the same image. Any other image is refused, naming the expected photo.
+
+The annotations are also kept in `localStorage` after every change as a draft
+keyed by the image hash. A draft is only ever *offered* (Restore / Discard), never restored by
 itself; Reset deletes it; the newest 20 are kept. The image is hashed in the
 browser (`crypto.subtle`); without it, drafts are off.
 
