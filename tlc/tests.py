@@ -27,7 +27,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
-from PIL import Image
+from PIL import ExifTags, Image
 
 from config.env import csrf_origins_from_hosts, env_bool, env_int, env_list, host_of
 from tlc import admission, imagecache, media, results
@@ -126,7 +126,7 @@ class CalculateRfTests(SimpleTestCase):
                 {"type": "min", "y": 200, "text": "min"},
                 {"type": "max", "y": 0, "text": "max"},
                 {"type": "vertical", "x": 150, "label": "SolventB"},
-                {"type": "horizontal", "y": 150, "label": "CompoundX"},
+                {"type": "horizontal", "y": 106, "label": "CompoundX"},
             ],
             "spots": [{"x": 150, "y": 100}],
         }
@@ -1228,7 +1228,7 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(results.spot_source({"auto": "yes"}), "manual")  # booleans only
 
     def test_metadata_comes_first_and_summary_last(self) -> None:
-        rows = results.build_rows([(0, 0, 0.5, "detected")], [])
+        rows = results.build_rows([(0, 0, 0.5, "detected")], [], SIZE)
         text = results.csv_text(rows, [("app", "TLC RF Calculator 9"), ("image", "two\nlines")])
         lines = text.splitlines()
         self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
@@ -1279,6 +1279,35 @@ class ProvenanceTests(SimpleTestCase):
         self.assertTrue(summary.startswith("TLC (solvents); Rf (UV-Vis in nm, staining) = "))
         self.assertEqual(table[0][-2:], ["x_px", "y_px"])
         self.assertEqual({row[5] for row in table[1:]}, {"100.0", "150.0", "200.0"})
+
+    def test_estimated_reference_lines_are_recorded(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for flags, expected in (
+            ((None, None), "Min (baseline) as set, Max (solvent front) as set"),
+            ((False, True), "Min (baseline) as set, Max (solvent front) estimated"),
+            ((True, False), "Min (baseline) estimated, Max (solvent front) as set"),
+        ):
+            payload = _valid_payload()
+            for line, flag in zip(payload["lines"], flags, strict=True):
+                if flag is not None:
+                    line["estimated"] = flag
+            with self.subTest(flags=flags), self.settings(MEDIA_ROOT=tmp):
+                body = _post_json(self.client, "calculate_rf", payload).json()
+                name = body["csv_url"].rsplit("/", 1)[1]
+                with open(os.path.join(tmp, name), encoding="utf-8") as fh:
+                    text = fh.read()
+                self.assertIn(f"\n# reference lines: {expected}\n# optimisation: ", text)
+
+    def test_estimated_must_be_a_boolean(self) -> None:
+        for index in (0, 1):
+            for bad in ("yes", 1, 0, None):
+                payload = {**_valid_payload(), "render": False}
+                payload["lines"][index]["estimated"] = bad
+                with self.subTest(index=index, bad=bad):
+                    response = _post_json(self.client, "calculate_rf", payload)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("estimated", response.json()["error"])
 
     def test_phases_and_visualisation_are_recorded(self) -> None:
         # Free text, cleaned like marker labels; the mobile phase and the
@@ -1335,7 +1364,9 @@ class ProvenanceTests(SimpleTestCase):
     def test_commas_and_formulas_in_comment_lines_are_neutralised(self) -> None:
         evil = "a, =HYPERLINK(x); +cmd"
         rows = results.build_rows(
-            [(0, 0, 0.5)], [_marker("horizontal", 0, "SM, =EVIL()"), _marker("vertical", 0, "L")]
+            [(0, 0, 0.5)],
+            [_marker("horizontal", 0, "SM, =EVIL()"), _marker("vertical", 0, "L")],
+            SIZE,
         )
         text = results.csv_text(
             rows, [("mobile phase", evil), ("original image", evil)], mobile_phase=evil
@@ -1557,6 +1588,13 @@ def _marker(kind_: str, pos: float, label: str = "") -> dict[str, Any]:
     return {"type": kind_, axis: pos, "label": label}
 
 
+SIZE = (1000, 1000)  # without boxes a line reaches 40 px (4 %)
+
+
+def _lanes_of(rows: list[dict[str, Any]]) -> dict[float, str]:
+    return {r["x"]: r["lane"] for r in rows}
+
+
 class ResultRowsTests(SimpleTestCase):
     """Ordering, numbering and labelling of result rows (tlc.results)."""
 
@@ -1574,7 +1612,7 @@ class ResultRowsTests(SimpleTestCase):
             (300, 0, 0.9),
             (999, 0, 0.8),  # far from every lane
         ]
-        rows = results.build_rows(spots, lanes)
+        rows = results.build_rows(spots, lanes, SIZE)
         self.assertEqual(
             [(r["n"], r["lane"], r["rf"]) for r in rows],
             [
@@ -1591,41 +1629,69 @@ class ResultRowsTests(SimpleTestCase):
         rows = results.build_rows(
             [(10, 0, 0.1), (500, 0, 0.2)],
             [_marker("vertical", 10, ""), _marker("vertical", 500, "B")],
+            SIZE,
         )
         self.assertEqual([r["lane"] for r in rows], ["B", ""])
 
-    def test_one_v_line_labels_only_spots_in_its_lane(self) -> None:
-        # The reported bug: one "co-spotting" line labelled all ten spots.
+    def test_one_v_line_labels_only_spots_next_to_it(self) -> None:
         spots = [(x, 100 + x % 7, 0.5) for x in (100, 104, 300, 500, 700, 900)]
         lane = [_marker("vertical", 100, "co-spotting")]
-        rows = results.build_rows(spots, lane, image_width=1000)  # reach 4 % = 40 px
-        labelled = {r["x"] for r in rows if r["lane"]}
-        self.assertEqual(labelled, {100, 104})
-        # With boxes, the reach is 0.6 x the median box width (here 20 px).
-        boxed = [(x, y, rf, "detected", (30, 30)) for x, y, rf in spots]
-        rows = results.build_rows(boxed, lane, image_width=1000)
+        rows = results.build_rows(spots, lane, SIZE)
         self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104})
-        wide = [(x, y, rf, "detected", (500, 30)) for x, y, rf in spots]  # reach 300
-        rows = results.build_rows(wide, lane, image_width=1000)
+        # With boxes, the reach is the median box width (here 200 px), not the height.
+        boxed = [(x, y, rf, "detected", (200, 30)) for x, y, rf in spots]
+        rows = results.build_rows(boxed, lane, SIZE)
         self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104, 300})
-        wide_lane = [_marker("vertical", 300, "A")]
-        rows = results.build_rows(wide, wide_lane, image_width=1000)
-        self.assertEqual({r["x"] for r in rows if r["lane"]}, {100, 104, 300, 500})
 
-    def test_several_v_lines_use_half_the_gap_to_the_nearest_other(self) -> None:
-        lanes = [_marker("vertical", 100, "A"), _marker("vertical", 200, "B")]
+    def test_one_h_line_at_a_high_spot_does_not_label_a_low_spot(self) -> None:
         rows = results.build_rows(
-            [(110, 0, 0.1), (149, 0, 0.2), (151, 0, 0.3), (230, 0, 0.4), (260, 0, 0.5)], lanes
+            [(5, 100, 0.9), (5, 800, 0.1)], [_marker("horizontal", 110, "SM")], SIZE
         )
-        by_x = {r["x"]: r["lane"] for r in rows}
-        # Gap 100: reach 50 px each side; 151 is nearest B (49 px), 260 is 60 px out.
-        self.assertEqual(by_x, {110: "A", 149: "A", 151: "B", 230: "B", 260: ""})
+        self.assertEqual({r["y"]: r["compound"] for r in rows}, {100: "SM", 800: "Unknown"})
 
-    def test_h_lines_still_label_every_spot_with_the_nearest(self) -> None:
+    def test_v_lines_on_the_outer_lanes_leave_the_inner_ones_blank(self) -> None:
+        spots = [(x, 0, 0.5, "detected", (40, 40)) for x in (100, 200, 300, 400, 500)]
         rows = results.build_rows(
-            [(5, 400, 0.5)], [_marker("horizontal", 100, "SM"), _marker("horizontal", 900, "P")]
+            spots, [_marker("vertical", 100, "A"), _marker("vertical", 500, "E")], SIZE
         )
-        self.assertEqual(rows[0]["compound"], "SM")
+        self.assertEqual(_lanes_of(rows), {100: "A", 200: "", 300: "", 400: "", 500: "E"})
+
+    def test_close_lines_split_at_half_the_gap(self) -> None:
+        # Spot size 40, gap 60: less than two spot sizes, so the split is at 30.
+        for kind, axis in (("vertical", "x"), ("horizontal", "y")):
+            with self.subTest(kind=kind):
+                lines = [_marker(kind, 100, "A"), _marker(kind, 160, "B"), _marker(kind, 160)]
+                lines.append(_marker(kind, 100, "A"))  # same position: one line
+                positions = (71, 129, 130, 131, 189, 190)
+                spots = [
+                    ((p, 0) if axis == "x" else (0, p)) + (0.5, "detected", (40, 40))
+                    for p in positions
+                ]
+                rows = results.build_rows(spots, lines, SIZE)
+                key = "lane" if axis == "x" else "compound"
+                blank = "" if axis == "x" else "Unknown"
+                got = {r[axis]: r[key] for r in rows}
+                self.assertEqual(
+                    got, {71: "A", 129: "A", 130: blank, 131: "B", 189: "B", 190: blank}
+                )
+
+    def test_a_distance_of_exactly_the_spot_size_labels(self) -> None:
+        lines = [_marker("vertical", 100, "A"), _marker("horizontal", 100, "SM")]
+        at, past = (
+            results.build_rows([(x, y, 0.5, "detected", (30, 20))], lines, SIZE)[0]
+            for x, y in ((130, 120), (131, 121))
+        )
+        self.assertEqual((at["lane"], at["compound"]), ("A", "SM"))
+        self.assertEqual((past["lane"], past["compound"]), ("", "Unknown"))
+
+    def test_without_boxes_the_reach_is_4_percent_of_width_or_height(self) -> None:
+        lines = [_marker("vertical", 100, "A"), _marker("horizontal", 100, "SM")]
+        size = (500, 2000)  # reach 20 px across, 80 px down
+        at, past = (
+            results.build_rows([(x, y, 0.5)], lines, size)[0] for x, y in ((120, 180), (121, 181))
+        )
+        self.assertEqual((at["lane"], at["compound"]), ("A", "SM"))
+        self.assertEqual((past["lane"], past["compound"]), ("", "Unknown"))
 
     def test_one_label_per_line_and_unknown_compound(self) -> None:
         markers = [
@@ -1633,7 +1699,7 @@ class ResultRowsTests(SimpleTestCase):
             _marker("horizontal", 100, "starting material"),
             _marker("horizontal", 500, ""),
         ]
-        rows = results.build_rows([(0, 110, 0.4), (0, 490, 0.1)], markers)
+        rows = results.build_rows([(0, 110, 0.4), (0, 490, 0.1)], markers, SIZE)
         named, bare = sorted(rows, key=lambda r: -r["rf"])
         self.assertEqual((named["lane"], named["compound"]), ("R1", "starting material"))
         # A marker with an empty label is as good as none.
@@ -1642,11 +1708,11 @@ class ResultRowsTests(SimpleTestCase):
 
     def test_a_hidden_or_moved_label_still_names_its_rows(self) -> None:
         marker = {**_marker("vertical", 0, "R1"), "label_hidden": True, "label_offset": (5, -5)}
-        (row,) = results.build_rows([(0, 0, 0.5)], [marker])
+        (row,) = results.build_rows([(0, 0, 0.5)], [marker], SIZE)
         self.assertEqual(row["lane"], "R1")
 
     def test_no_markers(self) -> None:
-        (row,) = results.build_rows([(5, 5, 0.5)], [])
+        (row,) = results.build_rows([(5, 5, 0.5)], [], SIZE)
         self.assertEqual((row["n"], row["lane"], row["compound"]), (1, "", "Unknown"))
 
     def test_labels_are_cleaned(self) -> None:
@@ -1664,6 +1730,7 @@ class ResultCsvTests(SimpleTestCase):
                 _marker("vertical", 300, '=HYPERLINK("x")'),
                 _marker("horizontal", 0, "SM"),
             ],
+            SIZE,
         )
 
     def test_layout_is_metadata_header_rows_then_summary(self) -> None:
@@ -1696,7 +1763,7 @@ class ResultCsvTests(SimpleTestCase):
         self.assertIn("'=HYPERLINK", next(k for k in by_lane if "HYPERLINK" in k))
 
     def test_rf_is_written_with_two_decimals_as_in_the_table(self) -> None:
-        rows = results.build_rows([(0, 0, 0.5), (100, 0, 1.0), (200, 0, 0.0)], [])
+        rows = results.build_rows([(0, 0, 0.5), (100, 0, 1.0), (200, 0, 0.0)], [], SIZE)
         _, table, summary = _read_csv(results.csv_text(rows))
         self.assertEqual(sorted(row[3] for row in table[1:]), ["0.00", "0.50", "1.00"])
         self.assertIn("0.50 (Unknown)[h", summary)
@@ -1777,6 +1844,35 @@ class RenderFalseTests(SimpleTestCase):
         with self.settings(MEDIA_ROOT=self.tmp):
             response = _post_json(Client(), "calculate_rf", payload)
         self.assertEqual(response.status_code, 400)
+
+    def test_both_render_modes_label_a_turned_photo_alike(self) -> None:
+        # Stored 100 x 400 with EXIF orientation 6, so upright it is 400 x 100:
+        # the reach is 16 px across and 4 px down.
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        for image_format in ("JPEG", "PNG"):
+            buffer = io.BytesIO()
+            Image.new("RGB", (100, 400), "white").save(buffer, image_format, exif=exif)
+            data = base64.b64encode(buffer.getvalue()).decode("ascii")
+            payload = {
+                **_valid_payload(),
+                "imageData": f"data:image/{image_format.lower()};base64,{data}",
+                "lines": [
+                    {"type": "min", "y": 90},
+                    {"type": "max", "y": 0},
+                    {"type": "vertical", "x": 50, "label": "L"},
+                    {"type": "horizontal", "y": 50, "label": "SM"},
+                ],
+                "spots": [{"x": 66, "y": 54}, {"x": 67, "y": 55}],
+            }
+            with self.subTest(image_format), self.settings(MEDIA_ROOT=self.tmp):
+                fast = _post_json(Client(), "calculate_rf", {**payload, "render": False}).json()
+                full = _post_json(Client(), "calculate_rf", payload).json()
+                self.assertEqual(fast["rf_values"], full["rf_values"])
+                self.assertEqual(
+                    {r["x"]: (r["lane"], r["compound"]) for r in fast["rf_values"]},
+                    {66: ("L", "SM"), 67: ("", "Unknown")},
+                )
 
     def test_a_lone_v_line_reach_uses_the_working_image_width(self) -> None:
         # 400 px wide: the reach (4 % of the width) is 16 px.

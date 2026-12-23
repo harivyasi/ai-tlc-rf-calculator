@@ -110,7 +110,7 @@ export function serialize() {
             x: round(s.x),
             y: round(s.y),
             source: spotSource(s),
-            // A detected spot's box: the reach of a lone V-line depends on it.
+            // A detected spot's box: how near a label line must be depends on it.
             ...(s.w > 0 && s.h > 0 ? { w: s.w, h: s.h } : {}),
         })),
     };

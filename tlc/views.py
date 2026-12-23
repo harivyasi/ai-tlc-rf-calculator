@@ -44,7 +44,7 @@ from django.conf import settings
 from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import HTTPError as Urllib3Error
 
@@ -316,7 +316,7 @@ class _ImageSource:
 
 
 def _inspect_image(raw: bytes | str, unreadable: str) -> tuple[str, int, int] | JsonResponse:
-    """Format and size from an image's header, without decoding its pixels.
+    """Format and upright size from an image's header, without decoding its pixels.
 
     Refuses files over ``MAX_IMAGE_BYTES`` and images over ``MAX_IMAGE_PIXELS``
     before any memory is spent on them.
@@ -332,6 +332,12 @@ def _inspect_image(raw: bytes | str, unreadable: str) -> tuple[str, int, int] | 
         with Image.open(io.BytesIO(raw) if isinstance(raw, bytes) else raw) as pil_image:
             image_format = pil_image.format or ""
             width, height = pil_image.size
+            # The size as decoded: _decode_image_bytes turns the image upright,
+            # which swaps the sides for EXIF orientations 5-8. A PNG without an
+            # "exif" entry is left alone: Pillow would decode it to look for one.
+            if image_format != "PNG" or "exif" in pil_image.info:
+                if pil_image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+                    width, height = height, width
             pil_image.verify()
     except Image.DecompressionBombError:
         return JsonResponse({"error": "Image is too large to process."}, status=400)
@@ -605,6 +611,10 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
     visualisation}``) and ``markers`` (``{radius, circles, dots, numbers}``): all
     are recorded in the CSV, and ``markers`` styles the drawn spots.
 
+    The Min and Max lines may carry ``estimated`` (a boolean, absent is
+    false): the line is a guess by Suggest Lines that has not been moved. The
+    CSV records it.
+
     Each H/V line carries one ``label`` (older requests: ``text`` or ``kind``),
     optionally ``labelOffset`` (``{dx, dy}``, image px) and ``labelHidden``.
 
@@ -668,6 +678,12 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
             status=400,
         )
 
+    # Whether each reference line is still an estimate (Suggest Lines); it is
+    # recorded in the CSV.
+    flags = [line.get("estimated", False) for line in (min_line, max_line)]
+    if not all(isinstance(flag, bool) for flag in flags):
+        return JsonResponse({"error": "estimated must be true or false."}, status=400)
+
     try:
         markers = _parse_markers(lines)
     except _BadMarker as bad_marker:
@@ -676,6 +692,7 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
     extras = _parse_extras(data)
     if isinstance(extras, JsonResponse):
         return extras
+    extras["estimated"] = {"min": flags[0], "max": flags[1]}
 
     retained = []
     for (x, y), spot in zip(points, spots, strict=True):
@@ -685,18 +702,18 @@ def calculate_rf(request: HttpRequest) -> JsonResponse:
             retained.append((x, y, rf_value, results.spot_source(spot), _box(spot)))
 
     if data.get("render") is False:
-        # Rows need only coordinates and the image's width: no decode.
+        # Rows need only coordinates and the image's size: no decode.
         source, error = _open_image_source(data)
         if error is not None:
             return error
         assert source is not None
-        rows = results.build_rows(retained, markers, source.width)
+        rows = results.build_rows(retained, markers, (source.width, source.height))
         return JsonResponse(
             {"rf_values": _public(rows), "details": _details(rows, extras["plate"])}
         )
 
     def render(image: np.ndarray, source: _ImageSource) -> JsonResponse:
-        rows = results.build_rows(retained, markers, image.shape[1])
+        rows = results.build_rows(retained, markers, (image.shape[1], image.shape[0]))
         return _render_results(image, source, data, rows, min_y, max_y, markers, extras)
 
     return _run_image_job(data, render, "render")
@@ -827,6 +844,8 @@ def _metadata(
 ) -> list[tuple[str, str]]:
     """How a result was made, for the CSV's "#" lines (SI 10.3 / 11.4)."""
     plate, optimisation, marks = extras["plate"], extras["optimisation"], extras["marks"]
+    estimated = extras["estimated"]
+    min_state, max_state = ("estimated" if estimated[k] else "as set" for k in ("min", "max"))
     working_name = results.clean_label(data.get("imageName")) or source.base_name
     original = optimisation or {}
     radius = marks["radius"]
@@ -839,6 +858,10 @@ def _metadata(
         ("original image sha256", original.get("originalSha256") or source.sha256()),
         ("working image", working_name),
         ("working image sha256", source.sha256()),
+        (
+            "reference lines",
+            f"Min (baseline) {min_state}, Max (solvent front) {max_state}",
+        ),
         ("optimisation", _optimisation_text(optimisation)),
         (
             "spot markers",

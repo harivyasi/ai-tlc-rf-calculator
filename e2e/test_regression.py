@@ -184,7 +184,7 @@ def test_vertical_label_flows_to_solvent_column(page, servers, test_image_path):
     page.click("#line-popup button:has-text('Submit')")
 
     # One spot in the V-line's lane, one far from it: the lane label goes to
-    # the first only (a lone V-line reaches about 4 % of the image width).
+    # the first only (without boxes a line reaches 4 % of the image's width or height).
     page.click("button:has-text('Add Spots')")
     canvas.click(position={"x": 106, "y": 150})
     canvas.click(position={"x": 260, "y": 120})
@@ -348,7 +348,7 @@ def test_close_but_distinct_candidates_are_both_proposed(page, servers, tmp_path
 
 def test_detected_spots_send_their_box_and_manual_spots_do_not(page, servers, tmp_path):
     """The calculation gets each detected spot's box size (w, h; the server's
-    reach for a lone V-line is 0.6 x the median width); a spot placed by hand
+    reach of a label line is the median width or height); a spot placed by hand
     has none, and the box survives undo/redo."""
     bodies = _calc_bodies(page)
     canvas = _load_with_min_max(page, servers["new"], _tall_image(tmp_path))
@@ -729,7 +729,7 @@ def test_horizontal_label_flows_to_compound_column(page, servers, test_image_pat
     page.fill("#line-label", "CompoundZ")
     page.click("#line-popup button:has-text('Submit')")
     page.click("button:has-text('Add Spots')")
-    canvas.click(position={"x": 150, "y": 180})  # off the label line so it isn't a line drag
+    canvas.click(position={"x": 150, "y": 160})  # within 4 % of the height of the H-line
 
     page.wait_for_selector("#values-table tbody tr", timeout=20000)
     compound = _cell(page, "compound")
@@ -978,7 +978,7 @@ def test_one_label_per_line_reaches_table_and_can_be_edited(page, servers, test_
     suggestions); it can be edited afterwards (pencil icon), and Cancel on an
     edit changes nothing."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    _add_marker(page, canvas, "H-Line", 150, 150, "SM-1")
+    _add_marker(page, canvas, "H-Line", 150, 165, "SM-1")
     # The old type lists are now the suggestions of the one input, by line kind.
     page.click("button:has-text('V-Line')")
     canvas.click(position={"x": 100, "y": 150})
@@ -1038,7 +1038,7 @@ def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_
     _add_marker(page, canvas, "V-Line", 250, 150, "Lane 10")
     _add_marker(page, canvas, "V-Line", 60, 150, "Lane 2")
     page.click("button:has-text('Add Spots')")
-    for x, y in ((265, 150), (75, 100), (75, 200)):  # beside the V-lines, not on them
+    for x, y in ((260, 150), (70, 100), (70, 200)):  # beside the V-lines, not on them
         canvas.click(position={"x": x, "y": y})
     page.wait_for_selector("#values-table tbody tr >> nth=2", timeout=20000)
 
@@ -1630,6 +1630,40 @@ def test_an_estimated_line_is_dashed_until_moved(page, servers, blob_image_path)
     assert gaps(40) == 0, "a moved line is solid"
     page.click("#undo-btn")  # the estimate comes back with the position
     assert sorted(_state(page, estimated)) == [["max", True], ["min", False]]
+
+
+def test_the_csv_says_whether_min_and_max_are_estimated(page, servers, blob_image_path):
+    _stub_cdn(page)
+    _route_detect_lines(page, {"minY": 270, "maxY": 30.0, "estimated": "max", "model": {}})
+    page.goto(servers["new"] + "/")
+    page.click("#local-source-btn")
+    page.set_input_files("#local-image-input", blob_image_path)
+    page.wait_for_function(_IMAGE_READY)
+    page.click("#detect-lines-btn")
+    page.wait_for_selector("text=is an estimate (dashed)")
+    page.click("button:has-text('Add Spots')")
+    canvas = page.locator("#image-canvas")
+    canvas.click(position={"x": 200, "y": 150})
+    _wait_rows(page, 1)
+
+    def reference_lines() -> str:
+        with page.expect_download() as info:
+            page.click("[data-action='saveCSV']")
+        text = Path(info.value.path()).read_text(encoding="utf-8")
+        return next(x for x in text.splitlines() if x.startswith("# reference lines: "))
+
+    assert reference_lines() == (
+        "# reference lines: Min (baseline) as set, Max (solvent front) estimated"
+    )
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 300, box["y"] + 30)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 300, box["y"] + 40, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(300)  # past the guard that follows a drag
+    assert reference_lines() == (
+        "# reference lines: Min (baseline) as set, Max (solvent front) as set"
+    )
 
 
 def _calculate_simple(page: Page, base_url: str, image_path: str):
@@ -2557,7 +2591,7 @@ def test_lane_is_one_input_with_suggestions_and_one_column_each(page, servers, t
     page.fill("#line-label", "co-spot")
     page.click("#line-popup button:has-text('Submit')")
     page.click("button:has-text('H-Line')")
-    canvas.click(position={"x": 200, "y": 150})
+    canvas.click(position={"x": 200, "y": 165})
     page.fill("#line-label", "Crude")
     page.press("#line-label", "Enter")
     page.click("button:has-text('Add Spots')")

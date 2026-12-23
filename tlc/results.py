@@ -3,9 +3,9 @@
 Pure functions, no request handling. The view validates the payload and
 computes each spot's Rf (:func:`tlc.views.rf_from_positions`); this module
 
-* assigns a retained spot to a lane marker (V-line, by |Δx|) only when it
-  lies in that line's lane (see :func:`_lane_of`), and to the nearest compound
-  marker (H-line, by |Δy|) -- SI Eq. 10 and 11;
+* labels a retained spot from the nearest lane marker (V-line, by |Δx|) and
+  compound marker (H-line, by |Δy|) -- SI Eq. 10 and 11 -- only when that line
+  is close enough to the spot (see :func:`_labelling_line`);
 * orders the rows by lane label (natural order, unlabelled lanes last), then
   by Rf, highest first, and numbers them 1..n. The number is shown on the
   annotated image, in the table and in the CSV, so a crowded image stays
@@ -66,10 +66,6 @@ def natural_key(text: str) -> list[tuple[int, int | str]]:
     ]
 
 
-def _nearest(markers: list[dict[str, Any]], axis: str, value: float) -> dict[str, Any] | None:
-    return min(markers, key=lambda m: abs(m[axis] - value), default=None)
-
-
 # How a spot came to be, as recorded in the CSV.
 SPOT_SOURCES = ("manual", "detected", "detected, moved")
 
@@ -82,27 +78,37 @@ def spot_source(spot: dict[str, Any]) -> str:
     return "manual"
 
 
-def _lane_of(lanes: list[dict[str, Any]], x: float, one_lane_reach: float) -> dict[str, Any] | None:
-    """The V-line whose lane holds a spot at ``x``, or ``None``.
+def _labelling_line(
+    lines: list[dict[str, Any]], axis: str, position: float, spot_size: float
+) -> dict[str, Any] | None:
+    """The line that labels a spot centred at ``position`` on ``axis``, or ``None``.
 
-    A spot belongs to its nearest V-line only if it is closer than half the
-    distance to the next V-line; with a single V-line, only if it is closer
-    than ``one_lane_reach``. Without this a spot far from every line took the
-    nearest line's label (one "co-spotting" line labelled a whole plate).
+    ``lines`` are all of one kind. The nearest one labels the spot only if it
+    is at most ``spot_size`` from the spot's centre and, where there are lines
+    elsewhere, closer than half the gap to the nearest of them. Lines at the
+    same position count as one.
     """
-    line = _nearest(lanes, "x", x)
+    line = min(lines, key=lambda m: abs(m[axis] - position), default=None)
     if line is None:
         return None
-    gaps = [abs(other["x"] - line["x"]) for other in lanes if other is not line]
-    gaps = [gap for gap in gaps if gap > 0]  # a duplicate line is the same lane
-    reach = min(gaps) / 2 if gaps else one_lane_reach
-    return line if abs(line["x"] - x) < reach else None
+    distance = abs(line[axis] - position)
+    gaps = [abs(other[axis] - line[axis]) for other in lines if other[axis] != line[axis]]
+    if distance > spot_size or (gaps and distance >= min(gaps) / 2):
+        return None
+    return line
+
+
+def _typical_spot_size(spots: list[tuple[Any, ...]], side: int, image_length: float) -> float:
+    """The median detected box width (``side`` 0) or height (1) of ``spots``,
+    else 4 % of the image's width or height."""
+    sizes = [s[4][side] for s in spots if len(s) > 4 and s[4]]
+    return statistics.median(sizes) if sizes else 0.04 * image_length
 
 
 def build_rows(
     spots: list[tuple[Any, ...]],
     markers: list[dict[str, Any]],
-    image_width: float | None = None,
+    image_size: tuple[float, float],
 ) -> list[dict[str, Any]]:
     """Assign context to each retained spot, sort, and number the rows.
 
@@ -113,29 +119,26 @@ def build_rows(
             ``None``.
         markers: Validated H/V lines, each ``{"type", "x"|"y", "label"}``
             (and optionally ``"label_offset"`` and ``"label_hidden"``).
-        image_width: Working image width, px, for the reach of a lone V-line
-            when no spot has a box (4 % of it); ``None`` is unlimited.
+        image_size: Working image ``(width, height)``, px; 4 % of it stands in
+            for the spot size when no spot has a box.
 
     Returns:
         Rows ``{"n", "x", "y", "rf", "lane", "compound", "source", "box"}``;
-        ``lane`` is blank for an unlabelled lane or a spot in no lane. A spot
-        with no compound marker, or one whose label is empty, is "Unknown"
+        ``lane`` is blank for an unlabelled lane or a spot no V-line labels. A
+        spot no H-line labels, or one whose label is empty, is "Unknown"
         (decision D6). ``box`` is the box's mean side, or ``None``; the view
         drops it from responses.
     """
     lanes = [m for m in markers if m["type"] == "vertical"]
     compounds = [m for m in markers if m["type"] == "horizontal"]
 
-    widths = [s[4][0] for s in spots if len(s) > 4 and s[4]]
-    if widths:
-        reach = 0.6 * statistics.median(widths)
-    else:
-        reach = 0.04 * image_width if image_width else float("inf")
+    spot_width = _typical_spot_size(spots, 0, image_size[0])
+    spot_height = _typical_spot_size(spots, 1, image_size[1])
 
     rows: list[dict[str, Any]] = []
     for x, y, rf, *rest in spots:
-        lane = _lane_of(lanes, x, reach)
-        compound = _nearest(compounds, "y", y)
+        lane = _labelling_line(lanes, "x", x, spot_width)
+        compound = _labelling_line(compounds, "y", y, spot_height)
         box = rest[1] if len(rest) > 1 and rest[1] else None
         rows.append(
             {

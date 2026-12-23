@@ -166,20 +166,21 @@ def test_reopen_with_another_image_applies_nothing(page, servers, photos, tmp_pa
 
 
 def test_reopened_detected_spots_keep_their_lanes(page, servers, tmp_path):
-    """A lone V-line's reach is 0.6 x the median box width: it takes the boxes
-    to give the same lanes again."""
+    """A V-line reaches as far as the median box width: it takes the boxes to
+    give the same lanes again."""
     image = _tall_image(tmp_path)
     canvas = _load_with_min_max(page, servers["new"], image)
     page.click("button:has-text('V-Line')")
     canvas.click(position={"x": 150, "y": 125})  # about x = 1200
     page.fill("#line-label", "L")
     page.click("button:has-text('Submit')")
-    # Within 0.6 x 80 = 48 px of the line, not within the other rule's 96 px.
+    # 30 px from the line is within the 80 px box width. 88 px is not, but is
+    # within the 96 px (4 % of the image) used when no spot has a box.
     _route_spots(
         page,
         [
             {"x": 1230, "y": 1000, "conf": 0.7, "w": 80, "h": 80},
-            {"x": 1270, "y": 1500, "conf": 0.7, "w": 80, "h": 80},
+            {"x": 1288, "y": 1500, "conf": 0.7, "w": 80, "h": 80},
         ],
     )
     _detect_spots(page, "Suggested 2 spot(s)")

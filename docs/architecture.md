@@ -165,8 +165,8 @@ on screen. Spots are numbered from the server's rows. The contrast slider is a
 CSS filter on the displayed image only; it is not stored or exported.
 
 Spots found by Suggest Spots carry their detected box (`w`, `h`, working-image
-px) in the calculation request, so the server can judge a lone V-line's reach
-(see Results); manual spots send none.
+px) in the calculation request, so the server can judge how near a label line
+must be (see Results); manual spots send none.
 
 ### Spot markers
 
@@ -201,7 +201,10 @@ description is empty it first shows an in-page reminder (Send anyway / Fill in).
   found, the other is estimated at 10%/90% of the height and flagged
   (`estimated`); the browser draws that line dashed, captioned "Min
   (estimate)" or "Max (estimate)", until the user moves it (the flag is kept
-  in undo, drafts and the annotation file). Confidence 0.05.
+  in undo, drafts and the annotation file). Confidence 0.05. `calculate_rf` accepts `estimated`
+  (boolean, else 400) on the Min and Max lines, and the CSV records it as
+  `# reference lines: Min (baseline) as set, Max (solvent front) estimated`
+  (`as set` or `estimated` for each).
 - **Spots (TLC-SpotDet, 1280 px input, NMS in the graph):** inference only on
   the strip between baseline and front, widened by `TLC_BAND_MARGIN` (12 px);
   candidates whose centre lies outside the band itself are dropped. The model
@@ -228,12 +231,16 @@ candidates (x, y, confidence) (§7).
 
 ### Results (`tlc/results.py`)
 
-- **Assignment** (SI Eq. 10/11): each retained spot takes the nearest compound
-  marker (H-line, |Δy|), "Unknown" when none. It takes a lane (V-line, |Δx|)
-  only if it lies in that line's lane: closer than half the distance to the
-  nearest other V-line; with one V-line, closer than 0.6 x the median detected
-  box width (spots may send `w`/`h`), else 4 % of the image width. Other spots
-  have a blank lane (before, one V-line labelled every spot on the plate).
+- **Assignment** (SI Eq. 10/11): each retained spot takes its lane from the
+  nearest V-line (|Δx|) and its compound from the nearest H-line (|Δy|), and
+  only if that line is close enough (`_labelling_line`): at most one typical
+  spot size from the spot's centre, and closer than half the gap to the nearest
+  other line of the same kind (lines at the same position count as one). The
+  typical size is the median detected box width (V-lines) or height (H-lines)
+  of the retained spots (spots may send `w`/`h`), else 4 % of the working
+  image's width or height. Otherwise the lane is blank and the compound
+  "Unknown". `render: false` takes the image size from the header, with the
+  sides swapped for an EXIF orientation that turns the image by a quarter.
   Each marker has one label (free text; the popup suggests words such as
   "starting material"). Requests from older files may still send `text` and
   `kind`: the text is the label, the type only when there is no text.
@@ -251,7 +258,7 @@ candidates (x, y, confidence) (§7).
   dilated glyph mask. *Text size* is a multiplier on top.
 - **CSV:** `#` metadata lines (measurement with the CHMO term, mobile and
   stationary phase, visualisation, app version, original and working image
-  name and SHA-256, optimisation, spot markers, both
+  name and SHA-256, reference lines, optimisation, spot markers, both
   models' file and SHA-256, UTC date), one header row (`spot`, `lane`,
   `compound`, `Rf`, `source`, `x_px`, `y_px`;
   Rf two decimals, px of the working image, one decimal), a row per spot, and

@@ -4,13 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [2.0.0] — Unreleased
+## [2.0.0]
 
 The application is rebuilt on a new stack and interface. The analysis
 workflow of version 1 -- the two ONNX models, spot search between the
-baseline and the solvent front, line assignment by position, the Rf rule and
-nearest-marker assignment -- is kept; a plate-by-plate check on 223 photos
-gives identical detection results.
+baseline and the solvent front, line assignment by position and the Rf rule
+-- is kept. On whole photos (image optimisation skipped), a plate-by-plate
+check on 223 photos gives the same line positions and the same spot
+candidates before duplicates are merged.
 
 ### Changed (breaking)
 
@@ -62,6 +63,14 @@ gives identical detection results.
   Cells cannot start a spreadsheet formula; programs that skip `#` lines read
   it as a table. Version 1 wrote `mixture_label (X axis), substance_label (Y
   axis), RF value`.
+- **Labelling rule**: a V-line or H-line labels a spot only if the spot's
+  centre is at most one typical spot size from it (median detected box width
+  for V-lines, height for H-lines; 4 % of the image's width or height without
+  boxes) and closer than half the gap to the nearest other line of the same
+  kind. Otherwise the lane is blank and the compound "Unknown".
+- The CSV states for Min and Max whether each is `as set` or `estimated` (a
+  Suggest Lines guess that has not been moved):
+  `# reference lines: Min (baseline) as set, Max (solvent front) estimated`.
 - Results are numbered: the number is drawn next to each spot on the
   annotated image and is the row in the table and the CSV; rows are grouped
   by lane label (natural order, no lane last) and sorted by Rf, highest

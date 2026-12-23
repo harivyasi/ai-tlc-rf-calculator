@@ -58,10 +58,14 @@ Spots outside that range are left out.
    marker edits it later. Drag a label on the plate to move it (useful when
    neighbouring lane labels crowd each other), double-click it to edit it, and
    select it and press Delete (or its ×) to hide the text; the edit box shows
-   it again. The line and its label stay in the table and CSV. A V-line labels only the spots in its lane (those closer to
-   it than half the distance to the next V-line; with a single V-line, those
-   within about a spot's width); other spots are left in no lane. A spot takes
-   the nearest compound marker, or shows "Unknown" when there is none.
+   it again. The line and its label stay in the table and CSV. A line labels a
+   spot only if the spot's centre is at most one typical spot size from it, and
+   closer to it than half the distance to the next line of the same kind (lines
+   at the same position count as one). The spot size is the median width (for
+   V-lines) or height (for H-lines) of the detected spots, or 4 % of the
+   image's width or height when there are none. A spot no V-line labels has a
+   blank lane; one no H-line labels shows "Unknown". So give every lane its own
+   V-line, and put an H-line level with the spots it names.
 7. **Read the results.** Rf is calculated automatically a moment after every
    change; the table shows a hint ("Place Min and Max", "Add spots") until
    there is something to calculate. Rows are grouped by lane and sorted by Rf
@@ -100,7 +104,8 @@ Spots outside that range are left out.
 - **What the CSV records.** Lines starting with `#` come first: the
   measurement, mobile and stationary phase, visualisation, app version, the
   photo's name and checksum, the working image's checksum, how it was
-  optimised, the two models and the time of calculation. Then one header row
+  optimised, whether Min and Max are `as set` or `estimated`, the two models
+  and the time of calculation. Then one header row
   and one row per spot (spot, lane, compound, Rf,
   source, x and y in working-image pixels), and last a `# Rf summary:` line,
   with the mobile phase in place of "solvents" when given. Programs that skip

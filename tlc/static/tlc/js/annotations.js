@@ -181,7 +181,8 @@ export function addSpots(event) {
 }
 
 // `box` ({w, h}, working-image px) is the detected box of a model candidate; the
-// server uses its width to judge how near a V-line must be. Manual spots have none.
+// server uses its size to judge how near a label line must be. Manual spots
+// have none.
 export function addSpot(origX, origY, auto = false, box = null) {
     // A double click must not place two spots by hand. Detection candidates
     // are screened by their box size instead (results.js, newCandidates), so
