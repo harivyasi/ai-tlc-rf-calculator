@@ -924,7 +924,7 @@ def test_min_above_max_is_explained_not_computed(page, servers, test_image_path)
     assert page.locator("#values-table tbody tr").count() == 0
 
 
-# --- Reviewer items 4-9 -----------------------------------------------------
+# --- Labels, table and drawing -----------------------------------------------------
 
 _LINES = (
     "() => import('/static/tlc/js/state.js').then(m => m.state.lines.map(l => [l.type, l.label]))"

@@ -362,7 +362,7 @@ body {
 }
 .table-header { background: var(--primary); color: #fff; padding: 0.9rem 1.25rem; }
 .table-title { margin: 0; font-size: 1rem; font-weight: 600; }
-/* Compact: as wide as its content, not the whole panel (reviewer item 9). */
+/* Compact: as wide as its content, not the whole panel. */
 #values-table { width: auto; border-collapse: collapse; }
 #values-table td.col-n, #values-table td.col-rf { font-variant-numeric: tabular-nums; text-align: right; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
