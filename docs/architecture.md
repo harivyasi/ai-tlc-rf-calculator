@@ -191,8 +191,8 @@ recent entries in `localStorage`; visualisation is a set of checkboxes and free
 text joined with "; ". They are sent as `plate`, recorded in the CSV and kept in
 drafts and annotation files. **Send to ELN** uploads the CSV, the annotated
 image and the annotation file in sequence with one result message; if the plate
-description is empty it first shows an in-page reminder (Send anyway / Fill in).
-If the ELN refuses a file, the message gives the reason and what to do
+description is incomplete it first shows a reminder right below the button
+(Send anyway / Fill in). If the ELN refuses a file, the message gives the reason and what to do
 (`elnRefusal`).
 
 ### Detection (`tlc/detection.py`, `tlc/inference/`): version 1's logic
@@ -250,9 +250,12 @@ candidates (x, y, confidence) (§7).
   Each marker has one label (free text; the popup suggests words such as
   "starting material"). Requests from older files may still send `text` and
   `kind`: the text is the label, the type only when there is no text.
-- **Order and numbers:** rows sorted by lane label (natural order, unlabelled
-  last), then Rf highest first, then x; numbered 1..n across lanes. The number
-  is drawn next to each spot; "full labels" adds Rf, compound and lane.
+- **Order and numbers:** rows follow the plate, whatever the labels: lane groups
+  from left to right, then Rf highest first, then x; numbered 1..n across
+  groups (`_lane_groups`). The spots a V-line labels are one group, and spots
+  of two V-lines never share one; otherwise a sideways gap of more than 0.6
+  median detected box widths (`LANE_GAP`), or 3 % of the image width without
+  boxes, between neighbours starts the next group. The number is drawn next to each spot; "full labels" adds Rf, compound and lane.
 - **Annotated image** (SI 8.2): drawn on the full-resolution image: Min
   (yellow) and Max (magenta) on a dark outline, H-lines (black), V-lines (blue,
   labels staggered), on white halos; lines are 1 px per 1000 px of the
@@ -269,8 +272,11 @@ candidates (x, y, confidence) (§7).
   `compound`, `Rf`, `source`, `x_px`, `y_px`;
   Rf two decimals, px of the working image, one decimal), a row per spot, and
   the Rf summary as a last `# Rf summary:` line. Cells are guarded against
-  spreadsheet formulas. pandas reads it with `comment="#"`. Chemotion stores
-  the CSV as an attachment and parses nothing in it.
+  spreadsheet formulas. The separator is the comma, and a semicolon in any
+  value is written as a comma, so a spreadsheet that splits at semicolons
+  (German settings) keeps every line in column A. pandas reads it with
+  `comment="#"`. Chemotion stores the CSV as an attachment and parses nothing
+  in it.
 - **`render: false`:** `calculate_rf` answers `rf_values` and `details` only,
   without decoding the image (its header is still checked) or writing files.
   It also accepts `optimisation`, `plate` and `markers` (validated, recorded).
@@ -463,13 +469,13 @@ Lint and types: `uv run ruff check .`, `uv run ruff format --check .`,
 ## 7. Equivalence with version 1
 
 `tools/legacy_equivalence.py PLATES_DIR` builds version 1 from a git ref
-(`harden-for-deployment`: its detection code with lazy loading and a lockfile)
+(`--ref`: a commit with its detection code and a `uv.lock`)
 in a temporary worktree, runs the line and spot detection endpoints of both apps on
 every photo through Django's test client, and requires identical line
 positions and spot candidates (x, y, confidence; the box size that this release
 adds is not compared). Both sides use version 1's line rule (one pass, threshold 0.05). Photos with an EXIF orientation are written upright
 first, since version 1 ignored EXIF for local uploads. It is not part of CI because the plate photos are private and never
-committed. Last run 2026-11-16: **223 plates, 4,941 spot candidates, all
+committed. Last run 2026-12-29: **223 plates, 4,941 spot candidates, all
 identical.**
 
 ## 8. Build, CI, deployment

@@ -153,14 +153,6 @@
                 <button type="button" class="lab-btn btn-lab-outline" data-action="discardDraft">Discard</button>
             </span>
         </div>
-        <!-- Shown by "Send to ELN" when the plate description is incomplete -->
-        <div id="eln-reminder" class="draft-banner" role="status" hidden>
-            <span id="eln-reminder-text"></span>
-            <span class="draft-actions">
-                <button type="button" class="lab-btn btn-lab-primary" data-action="fillInPlate">Fill in</button>
-                <button type="button" class="lab-btn btn-lab-outline" data-action="sendToElnAnyway">Send anyway</button>
-            </span>
-        </div>
 
         <!-- Analysis: tools beside the plate, the results next to it. -->
         <div class="work-area" id="work-area">
@@ -269,6 +261,14 @@
                         <svg class="icon"><use href="#i-cloud-up"/></svg> Send to ELN
                     </button>
                 </div>
+                <!-- Shown by "Send to ELN" when the plate description is incomplete -->
+                <div id="eln-reminder" class="draft-banner eln-reminder" role="status" hidden>
+                    <span id="eln-reminder-text"></span>
+                    <span class="draft-actions">
+                        <button type="button" class="lab-btn btn-lab-primary" data-action="fillInPlate">Fill in</button>
+                        <button type="button" class="lab-btn btn-lab-outline" data-action="sendToElnAnyway">Send anyway</button>
+                    </span>
+                </div>
             </div>
 
             <div class="panel panel-canvas">
@@ -349,8 +349,9 @@
                     out, so the dot, the exact centre used for Rf, always shows. The saved image follows the same
                     rules.</p>
                 <p class="muted text-sm">Results are <strong>numbered</strong>: the number beside each spot is the row
-                    number in the table and the CSV, sorted by lane label and then by Rf, highest first within a
-                    lane. Tick <strong>full labels</strong> to also print each spot's Rf, compound and lane.
+                    number in the table and the CSV, counted by lane from left to right and from top to bottom within
+                    a lane. Spots above one another count as one lane, also without a V-line. Tick
+                    <strong>full labels</strong> to also print each spot's Rf, compound and lane.
                     <strong>Text size</strong> (10–500%) scales the text. Downloads are named after the image and
                     the time of the export, e.g. <code>plate_2026-11-16_14-32_rf.csv</code>.</p>
                 <p class="muted text-sm"><strong>Contrast</strong> helps to see faint spots. It only changes how the

@@ -1030,13 +1030,12 @@ def test_one_label_per_line_reaches_table_and_can_be_edited(page, servers, test_
     page.click("#line-popup button:has-text('Cancel')")
 
 
-def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_path):
-    """Item 9: rows grouped by V-line label (natural order), highest Rf first within
-    a lane, numbered continuously across lanes; numbered
-    like the image; no Status column and no type columns; the
-    table is as wide as its content."""
+def test_table_is_numbered_by_position_and_compact(page, servers, test_image_path):
+    """Item 9: rows by lane from left to right, whatever the labels, highest Rf
+    first within a lane, numbered continuously across lanes, like the image;
+    no Status column and no type columns; the table is as wide as its content."""
     canvas = _load_with_min_max(page, servers["new"], test_image_path)
-    _add_marker(page, canvas, "V-Line", 250, 150, "Lane 10")
+    _add_marker(page, canvas, "V-Line", 250, 150, "Lane 1")
     _add_marker(page, canvas, "V-Line", 60, 150, "Lane 2")
     page.click("button:has-text('Add Spots')")
     for x, y in ((260, 150), (70, 100), (70, 200)):  # beside the V-lines, not on them
@@ -1044,7 +1043,7 @@ def test_table_is_numbered_sorted_by_lane_and_compact(page, servers, test_image_
     page.wait_for_selector("#values-table tbody tr >> nth=2", timeout=20000)
 
     rows = [(_cell(page, "n", i), _cell(page, "lane", i), _cell(page, "rf", i)) for i in range(3)]
-    assert rows == [("1", "Lane 2", "0.75"), ("2", "Lane 2", "0.25"), ("3", "Lane 10", "0.50")]
+    assert rows == [("1", "Lane 2", "0.75"), ("2", "Lane 2", "0.25"), ("3", "Lane 1", "0.50")]
     headers = page.locator("#values-table thead th:visible").all_inner_texts()
     assert headers[:3] == ["#", "Lane", "Compound"], headers
     assert "Status" not in headers and "Lane type" not in headers, headers
@@ -1069,7 +1068,7 @@ def test_csv_download_is_the_server_file(page, servers, test_image_path):
     # "#" metadata first, then one header row, the spot rows, the summary last.
     assert lines[0] == "# measurement: thin layer chromatography (TLC), CHMO:0001007"
     assert any(line.startswith("# working image sha256: ") for line in lines)
-    assert lines[-1].startswith("# Rf summary: TLC (solvents); Rf (") and "0.75" in lines[-1]
+    assert lines[-1].startswith("# Rf summary: TLC (solvents), Rf (") and "0.75" in lines[-1]
     data = [line for line in lines if not line.startswith("#")]
     assert data == [
         "spot,lane,compound,Rf,source,x_px,y_px",
@@ -2412,6 +2411,11 @@ def test_send_to_eln_reminds_when_the_plate_description_is_empty(page, servers, 
     page.click("[data-action='sendToEln']")
     page.wait_for_selector("#eln-reminder:not([hidden])")
     assert "mobile phase" in page.inner_text("#eln-reminder-text")
+    # In view, right below the button that was clicked.
+    button = page.locator("[data-action='sendToEln']").bounding_box()
+    reminder = page.locator("#eln-reminder").bounding_box()
+    assert 0 <= reminder["y"] - (button["y"] + button["height"]) < 40
+    assert reminder["y"] + reminder["height"] <= page.evaluate("() => window.innerHeight") + 1
     page.wait_for_timeout(300)
     assert uploads == []
 
@@ -2422,6 +2426,21 @@ def test_send_to_eln_reminds_when_the_plate_description_is_empty(page, servers, 
 
     page.click("[data-action='sendToEln']")
     page.click("[data-action='sendToElnAnyway']")
+    page.wait_for_selector("text=Sent to the ELN")
+    assert len(uploads) == 3
+    assert page.locator("#eln-reminder").is_hidden()
+
+
+def test_the_eln_reminder_goes_once_the_fields_are_filled_and_sent(page, servers, test_image_path):
+    uploads, _ = _eln_page(page, servers, test_image_path)
+    page.click("[data-action='sendToEln']")
+    page.wait_for_selector("#eln-reminder:not([hidden])")
+    page.fill("#mobile-phase", "EtOAc")  # without "Fill in"
+    page.fill("#stationary-phase", "silica gel 60 F254")
+    page.locator("#visualisation-field summary").click()
+    page.fill("#visualisation-free", "UV")
+    page.locator("#visualisation-free").blur()
+    page.click("[data-action='sendToEln']")
     page.wait_for_selector("text=Sent to the ELN")
     assert len(uploads) == 3
     assert page.locator("#eln-reminder").is_hidden()

@@ -53,19 +53,6 @@ def clean_label(raw: Any) -> str:
     return " ".join(raw.split())[:MAX_LABEL_CHARS]
 
 
-def natural_key(text: str) -> list[tuple[int, int | str]]:
-    """Sort key putting "Lane 2" before "Lane 10" (case-insensitive).
-
-    Only ASCII digit runs count as numbers: ``str.isdigit`` also accepts "²"
-    or "①", which ``int`` rejects. The split's captured runs are the odd parts.
-    """
-    return [
-        (0, int(part)) if i % 2 else (1, part.casefold())
-        for i, part in enumerate(re.split(r"([0-9]+)", text))
-        if part
-    ]
-
-
 # How a spot came to be, as recorded in the CSV.
 SPOT_SOURCES = ("manual", "detected", "detected, moved")
 
@@ -105,12 +92,49 @@ def _typical_spot_size(spots: list[tuple[Any, ...]], side: int, image_length: fl
     return statistics.median(sizes) if sizes else 0.04 * image_length
 
 
+# Two neighbouring spots further apart in x than this belong to different lanes:
+# a share of the median detected box width, or of the image width without boxes.
+LANE_GAP = 0.6
+LANE_GAP_WITHOUT_BOXES = 0.03
+
+
+def _lane_groups(spots: list[tuple[float, float | None]], max_gap: float) -> list[int]:
+    """The lane group of each spot, counted from the left.
+
+    ``spots`` are ``(x, lane)``, where ``lane`` is the position of the V-line
+    that labels the spot, or ``None``. Spots of one V-line are one group, spots
+    of two V-lines never are; otherwise a gap of more than ``max_gap``
+    between neighbours starts the next group.
+    """
+    groups = [0] * len(spots)
+    group = 0
+    group_lane: float | None = None
+    previous: float | None = None
+    for i in sorted(range(len(spots)), key=lambda i: spots[i][0]):
+        x, lane = spots[i]
+        if lane is not None and group_lane is not None:
+            starts = lane != group_lane
+        else:
+            starts = previous is not None and x - previous > max_gap
+        if starts:
+            group += 1
+            group_lane = None
+        if lane is not None:
+            group_lane = lane
+        groups[i] = group
+        previous = x
+    return groups
+
+
 def build_rows(
     spots: list[tuple[Any, ...]],
     markers: list[dict[str, Any]],
     image_size: tuple[float, float],
 ) -> list[dict[str, Any]]:
     """Assign context to each retained spot, sort, and number the rows.
+
+    Rows follow the plate: lane groups from left to right, and from top to
+    bottom (highest Rf first) within a group.
 
     Args:
         spots: ``(x, y, rf)``, ``(x, y, rf, source)`` or ``(x, y, rf, source,
@@ -135,9 +159,18 @@ def build_rows(
     spot_width = _typical_spot_size(spots, 0, image_size[0])
     spot_height = _typical_spot_size(spots, 1, image_size[1])
 
+    spot_lanes = [_labelling_line(lanes, "x", spot[0], spot_width) for spot in spots]
+    has_boxes = any(len(spot) > 4 and spot[4] for spot in spots)
+    groups = _lane_groups(
+        [
+            (spot[0], lane["x"] if lane else None)
+            for spot, lane in zip(spots, spot_lanes, strict=True)
+        ],
+        LANE_GAP * spot_width if has_boxes else LANE_GAP_WITHOUT_BOXES * image_size[0],
+    )
+
     rows: list[dict[str, Any]] = []
-    for x, y, rf, *rest in spots:
-        lane = _labelling_line(lanes, "x", x, spot_width)
+    for (x, y, rf, *rest), lane in zip(spots, spot_lanes, strict=True):
         compound = _labelling_line(compounds, "y", y, spot_height)
         box = rest[1] if len(rest) > 1 and rest[1] else None
         rows.append(
@@ -152,10 +185,10 @@ def build_rows(
             }
         )
 
-    rows.sort(key=lambda r: (r["lane"] == "", natural_key(r["lane"]), -r["rf"], r["x"]))
-    for n, row in enumerate(rows, start=1):
-        row["n"] = n
-    return rows
+    order = sorted(range(len(rows)), key=lambda i: (groups[i], -rows[i]["rf"], rows[i]["x"]))
+    for n, i in enumerate(order, start=1):
+        rows[i]["n"] = n
+    return [rows[i] for i in order]
 
 
 # ---------------------------------------------------------------------------
@@ -363,8 +396,11 @@ DEFAULT_VISUALISATION = "UV-Vis in nm, staining"
 
 
 def _cell(value: Any) -> str:
-    """A CSV cell that spreadsheets will not evaluate as a formula."""
-    text = str(value)
+    """A CSV cell that spreadsheets will not evaluate as a formula.
+
+    A semicolon is written as a comma (see ``_comment``).
+    """
+    text = str(value).replace(";", ",")
     if text and text[0] in "=+-@\t\r":
         return "'" + text
     return text
@@ -390,15 +426,17 @@ def _comment(text: Any) -> str:
     """Text for a "#" line that a spreadsheet will not split into cells or evaluate.
 
     The line must stay a plain "#" comment for CSV readers, so it cannot be one
-    quoted cell. Instead every separator (comma, semicolon) is followed by a
-    space, a quote mark after one is a leading apostrophe-guard, and a quote
-    character becomes an apostrophe. A cell cut at a separator then starts with
-    a space or an apostrophe, never with ``= + - @``.
+    quoted cell. Instead every separator is a comma followed by a space (a
+    spreadsheet that splits at semicolons, as with German settings, then keeps
+    each line of the file in its first column), a quote mark after one is a
+    leading apostrophe-guard, and a quote character becomes an apostrophe. A
+    cell cut at a separator then starts with a space or an apostrophe, never
+    with ``= + - @``.
     """
     one_line = " ".join(str(text).split()).replace('"', "'")
     return re.sub(
-        r"([,;])\s*([=+\-@]?)",
-        lambda m: f"{m[1]} {'' if not m[2] else chr(39) + m[2]}",
+        r"[,;]\s*([=+\-@]?)",
+        lambda m: f", {'' if not m[1] else chr(39) + m[1]}",
         one_line,
     )
 

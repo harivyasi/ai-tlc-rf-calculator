@@ -17,11 +17,11 @@ this version adds to each spot is not compared.
 
 Usage (from the repository root)::
 
-    uv run python tools/legacy_equivalence.py PLATES_DIR [--ref harden-for-deployment]
+    uv run python tools/legacy_equivalence.py PLATES_DIR --ref REF
 
-``--ref`` defaults to ``harden-for-deployment``, whose detection code is the
-original's (``upstream/main``) with only lazy model loading added, and which
-has a lockfile so its environment can be rebuilt. Nothing is written to the
+``REF`` is a commit with version 1's detection code and a ``uv.lock``, from which
+its environment is built. The tags ``v1.0.0`` and ``v1.0.1`` have no lockfile:
+add one on a local branch first. Nothing is written to the
 repository: the worktree and all outputs live in a temporary directory, so
 private plate photos never end up in git.
 
@@ -124,7 +124,7 @@ def main() -> int:
     parser.add_argument(
         "plates", type=Path, help="directory of plate photos (searched recursively)"
     )
-    parser.add_argument("--ref", default="harden-for-deployment", help="git ref of the original")
+    parser.add_argument("--ref", required=True, help="git ref of the original, with a uv.lock")
     args = parser.parse_args()
 
     plates = sorted(p for p in args.plates.rglob("*") if p.suffix.lower() in IMAGE_SUFFIXES)

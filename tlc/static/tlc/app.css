@@ -560,6 +560,9 @@ body {
 .eln-help-list { margin: 0.25rem 0 0; padding-left: 1.1rem; }
 #eln-help { margin-top: 0.75rem; margin-bottom: 0; }
 .draft-actions { display: inline-flex; gap: 0.5rem; }
+/* In the narrow toolbar, below "Send to ELN". */
+.eln-reminder { flex-direction: column; align-items: stretch; gap: 0.5rem; width: 0; min-width: 100%; margin: 0; padding: 0.6rem; font-size: 0.8rem; }
+.eln-reminder .draft-actions { flex-direction: column; gap: 0.35rem; }
 
 /* Help drawer (modal overlay) */
 .help-drawer { position: fixed; inset: 0; z-index: 1200; display: none; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, 0.45); }

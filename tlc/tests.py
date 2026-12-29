@@ -1331,7 +1331,7 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(lines[1:3], ["# app: TLC RF Calculator 9", "# image: two lines"])
         self.assertTrue(lines[3].startswith("spot,lane,compound,Rf,source,x_px,y_px"))
         self.assertEqual(lines[4], "1,,Unknown,0.50,detected,0.0,0.0")
-        self.assertTrue(lines[-1].startswith("# Rf summary: TLC (solvents);"))
+        self.assertTrue(lines[-1].startswith("# Rf summary: TLC (solvents), Rf ("))
         self.assertEqual(sum(not line.startswith("#") for line in lines), 2)  # header + 1 row
 
     def test_calculate_records_sources_and_provenance(self) -> None:
@@ -1372,7 +1372,7 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(meta["mobile phase"], "not given")
         self.assertEqual(meta["stationary phase"], "not given")
         self.assertEqual(meta["visualisation"], "not given")
-        self.assertTrue(summary.startswith("TLC (solvents); Rf (UV-Vis in nm, staining) = "))
+        self.assertTrue(summary.startswith("TLC (solvents), Rf (UV-Vis in nm, staining) = "))
         self.assertEqual(table[0][-2:], ["x_px", "y_px"])
         self.assertEqual({row[5] for row in table[1:]}, {"100.0", "150.0", "200.0"})
 
@@ -1430,7 +1430,7 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(len(meta["stationary phase"]), results.MAX_LABEL_CHARS)
         # A "#" line stays a comment; no separator is followed by a formula.
         details = "TLC (CH/EtOAc 4:1); Rf (UV 254 nm) = 0.50 (Unknown)[h1]."
-        self.assertEqual(summary, details)
+        self.assertEqual(summary, details.replace(";", ","))
         self.assertEqual(body["details"], details)
 
     def test_optimisation_is_validated_and_recorded(self) -> None:
@@ -1472,8 +1472,20 @@ class ProvenanceTests(SimpleTestCase):
         for line in comments:
             for cell in re.split(r"[,;]", line)[1:]:
                 self.assertTrue(cell[:1] in " '", (line, cell))
-        self.assertIn("a, '=HYPERLINK(x); '+cmd", text)
+        self.assertIn("a, '=HYPERLINK(x), '+cmd", text)
         self.assertIn("SM, '=EVIL()", comments[-1])
+
+    def test_the_file_holds_no_semicolon(self) -> None:
+        # Spreadsheets that split at semicolons then keep every line in column A.
+        rows = results.build_rows(
+            [(0, 0, 0.5)],
+            [_marker("horizontal", 0, "SM; crude"), _marker("vertical", 0, "A;B")],
+            SIZE,
+        )
+        text = results.csv_text(rows, [("visualisation", "UV 254 nm; KMnO4")], "a;b", "UV; CAM")
+        self.assertNotIn(";", text)
+        _, table, _ = _read_csv(text)
+        self.assertEqual(table[1][:4], ["1", "A,B", "SM, crude", "0.50"])
 
     def test_evil_values_reach_the_served_csv_safely(self) -> None:
         tmp = tempfile.mkdtemp()
@@ -1694,7 +1706,7 @@ def _lanes_of(rows: list[dict[str, Any]]) -> dict[float, str]:
 class ResultRowsTests(SimpleTestCase):
     """Ordering, numbering and labelling of result rows (tlc.results)."""
 
-    def test_rows_are_sorted_by_lane_label_naturally_then_highest_rf_first(self) -> None:
+    def test_lanes_are_numbered_left_to_right_whatever_their_labels(self) -> None:
         lanes = [
             _marker("vertical", 100, "Lane 10"),
             _marker("vertical", 200, "Lane 2"),
@@ -1712,22 +1724,73 @@ class ResultRowsTests(SimpleTestCase):
         self.assertEqual(
             [(r["n"], r["lane"], r["rf"]) for r in rows],
             [
-                (1, "lane 1", 0.9),
-                (2, "lane 1", 0.5),
-                (3, "Lane 2", 0.7),
-                (4, "Lane 2", 0.2),
-                (5, "Lane 10", 0.3),
-                (6, "", 0.8),  # no lane: blank, last
+                (1, "Lane 10", 0.3),
+                (2, "Lane 2", 0.7),
+                (3, "Lane 2", 0.2),
+                (4, "lane 1", 0.9),
+                (5, "lane 1", 0.5),
+                (6, "", 0.8),  # no lane: blank, in its place
             ],
         )
 
-    def test_unlabelled_lanes_sort_last(self) -> None:
+    # A plate of three lanes with three spots each, a few pixels out of line.
+    PLATE = (
+        (203, 300, 0.80), (198, 502, 0.50), (200, 701, 0.20),
+        (400, 297, 0.805), (406, 498, 0.507), (399, 704, 0.194),
+        (597, 303, 0.795), (600, 500, 0.503), (604, 699, 0.203),
+    )  # fmt: skip
+
+    def test_numbers_follow_the_plate_with_and_without_v_lines(self) -> None:
+        cases: dict[str, list[dict[str, Any]]] = {
+            "no V-lines": [],
+            "one V-line": [_marker("vertical", 400, "co")],
+            "unlabelled": [_marker("vertical", x) for x in (200, 400, 600)],
+            "labelled": [
+                _marker("vertical", x, label) for x, label in ((200, "SM"), (400, "co"), (600, "P"))
+            ],
+        }
+        for name, lines in cases.items():
+            for spots in (self.PLATE, self.PLATE[::-1]):
+                with self.subTest(case=name, first=spots[0]):
+                    rows = results.build_rows(list(spots), lines, SIZE)
+                    self.assertEqual([(r["x"], r["y"], r["rf"]) for r in rows], list(self.PLATE))
+                    self.assertEqual([r["n"] for r in rows], list(range(1, 10)))
+
+    def test_a_lane_that_drifts_sideways_stays_one_group(self) -> None:
+        # Box width 40: neighbours up to 24 px apart in x belong together.
+        lane = [(100 + 20 * i, 100 + 100 * i, 0.9 - 0.2 * i) for i in range(4)]
+        spots = [(x, y, rf, "detected", (40, 40)) for x, y, rf in [*lane, (184, 100, 0.95)]]
+        self.assertEqual([r["x"] for r in results.build_rows(spots, [], SIZE)][:2], [184, 100])
+        spots[-1] = (185, 100, 0.95, "detected", (40, 40))
+        rows = results.build_rows(spots, [], SIZE)
+        self.assertEqual([r["x"] for r in rows], [100, 120, 140, 160, 185])
+
+    def test_without_boxes_the_lane_gap_is_3_percent_of_the_width(self) -> None:
+        for x, first in ((130, 0.9), (131, 0.5)):  # image width 1000
+            rows = results.build_rows([(100, 500, 0.5), (x, 100, 0.9)], [], (1000, 1000))
+            self.assertEqual(rows[0]["rf"], first)
+
+    def test_close_v_lines_keep_their_spots_apart(self) -> None:
+        spots = [(x, y, rf, "detected", (40, 40)) for x, y, rf in (
+            (100, 100, 0.8), (100, 300, 0.4), (120, 90, 0.9), (120, 310, 0.3))]  # fmt: skip
+        lines = [_marker("vertical", 100, "A"), _marker("vertical", 120, "B")]
+        rows = results.build_rows(spots, lines, SIZE)
+        self.assertEqual([(r["lane"], r["rf"]) for r in rows],
+                         [("A", 0.8), ("A", 0.4), ("B", 0.9), ("B", 0.3)])  # fmt: skip
+
+    def test_a_spot_beyond_the_reach_of_its_v_line_stays_with_the_group(self) -> None:
+        spots = [(x, y, rf, "detected", (40, 40)) for x, y, rf in (
+            (130, 100, 0.8), (145, 300, 0.4), (300, 90, 0.9))]  # fmt: skip
+        rows = results.build_rows(spots, [_marker("vertical", 100, "A")], SIZE)
+        self.assertEqual([(r["lane"], r["rf"]) for r in rows], [("A", 0.8), ("", 0.4), ("", 0.9)])
+
+    def test_unlabelled_lanes_keep_their_place(self) -> None:
         rows = results.build_rows(
             [(10, 0, 0.1), (500, 0, 0.2)],
             [_marker("vertical", 10, ""), _marker("vertical", 500, "B")],
             SIZE,
         )
-        self.assertEqual([r["lane"] for r in rows], ["B", ""])
+        self.assertEqual([r["lane"] for r in rows], ["", "B"])
 
     def test_one_v_line_labels_only_spots_next_to_it(self) -> None:
         spots = [(x, 100 + x % 7, 0.5) for x in (100, 104, 300, 500, 700, 900)]
@@ -1835,7 +1898,7 @@ class ResultCsvTests(SimpleTestCase):
         self.assertEqual(lines[0], "# measurement: thin layer chromatography (TLC), CHMO:0001007")
         self.assertEqual(lines[1], "# app: x")
         self.assertEqual(lines[2], "spot,lane,compound,Rf,source,x_px,y_px")
-        self.assertTrue(lines[-2].startswith("# Rf summary: TLC (solvents); Rf (UV-Vis in nm"))
+        self.assertTrue(lines[-2].startswith("# Rf summary: TLC (solvents), Rf (UV-Vis in nm"))
         self.assertEqual(lines[-1], "")
 
     def test_cells_are_quoted_and_formula_safe(self) -> None:
@@ -1847,7 +1910,7 @@ class ResultCsvTests(SimpleTestCase):
         self.assertEqual(
             by_lane["A, crude"],
             [
-                "2",
+                "1",
                 "A, crude",
                 "SM",
                 "0.50",
@@ -1878,7 +1941,8 @@ class ResultCsvTests(SimpleTestCase):
         os.remove(os.path.join(settings.MEDIA_ROOT, body["annotated_image_url"].split("/")[-1]))
         meta, table, summary = _read_csv(served)
         self.assertEqual(len(table) - 1, len(body["rf_values"]))
-        self.assertEqual(summary, body["details"])
+        self.assertEqual(summary, body["details"].replace(";", ","))
+        self.assertNotIn(";", served)
         self.assertTrue(meta["app"].startswith("TLC RF Calculator"))
         self.assertEqual(body["rf_values"][0]["n"], 1)
 
@@ -2290,8 +2354,8 @@ class CalculateRfValidationTests(SimpleTestCase):
         ]
         response = self._post(payload)
         self.assertEqual(response.status_code, 200)
-        # Highest Rf first within a lane (contract 3).
-        self.assertEqual([v["rf"] for v in response.json()["rf_values"]], [1.0, 0.0])
+        # Two lanes, from left to right.
+        self.assertEqual([v["rf"] for v in response.json()["rf_values"]], [0.0, 1.0])
 
     def test_min_above_max_is_rejected(self) -> None:
         # SI Eq. 4: the baseline must be below the solvent front.
@@ -2563,15 +2627,8 @@ class UploadImageTests(SimpleTestCase):
         self.assertEqual(response.status_code, 403)
 
 
-class NaturalKeyTests(SimpleTestCase):
-    """Lane labels sort naturally whatever characters they hold."""
-
-    LABELS = ("1²", "²", "①", "Lane 10", "lane 2", "٣", "")
-
-    def test_any_label_sorts_without_raising(self) -> None:
-        ordered = sorted(self.LABELS, key=results.natural_key)
-        self.assertLess(ordered.index("lane 2"), ordered.index("Lane 10"))
-        self.assertEqual(results.natural_key("1²"), [(0, 1), (1, "²")])
+class LaneLabelCharacterTests(SimpleTestCase):
+    """Lane labels may hold any characters."""
 
     def test_calculate_rf_with_superscript_lane_labels(self) -> None:
         payload = _valid_payload()

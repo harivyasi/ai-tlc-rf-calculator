@@ -334,9 +334,9 @@ export function autoDetectLines() {
         });
 }
 
-// Rows arrive sorted and numbered by the server (by lane label, highest Rf
-// first within a lane); the number matches the one beside the spot on the
-// image and in the CSV.
+// Rows arrive sorted and numbered by the server (lanes from left to right,
+// highest Rf first within a lane); the number matches the one beside the spot
+// on the image and in the CSV.
 export function populateTable(rfValues) {
     const table = document.getElementById("values-table");
     const tbody = table.getElementsByTagName("tbody")[0];
@@ -575,19 +575,21 @@ function hideElnReminder() {
 
 // One button sends the CSV, the annotated image and the annotation file, in
 // that order, with one message. If the plate description is incomplete, a
-// gentle reminder comes first (in the page): fill it in, or send anyway.
+// gentle reminder comes first, right below the button: fill it in, or send
+// anyway.
 export function sendToEln() {
     if (!elnUrl) {
         notify("No ELN target configured.", "warning");
         return;
     }
+    hideElnReminder(); // of an earlier click
     const missing = missingFields(plateObject());
     const reminder = document.getElementById("eln-reminder");
     if (missing.length && reminder) {
         document.getElementById("eln-reminder-text").textContent =
-            "The plate description is not complete (" + missing.join(", ") +
-            "). Adding it makes the result easier to understand later.";
+            "Not sent yet. The plate description lacks: " + missing.join(", ") + ".";
         reminder.hidden = false;
+        reminder.scrollIntoView({ block: "nearest" });
         return;
     }
     uploadToEln();

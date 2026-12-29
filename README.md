@@ -68,9 +68,10 @@ Spots outside that range are left out.
    V-line, and put an H-line level with the spots it names.
 7. **Read the results.** Rf is calculated automatically a moment after every
    change; the table shows a hint ("Place Min and Max", "Add spots") until
-   there is something to calculate. Rows are grouped by lane and sorted by Rf
-   (highest first) within a lane, and the same number stands next to each spot
-   on the image. Click a row to highlight its spot.
+   there is something to calculate. Spots are numbered by lane from left to
+   right, and from top to bottom (highest Rf first) within a lane; spots above
+   one another count as one lane, also without a V-line. The same number stands
+   next to each spot on the image. Click a row to highlight its spot.
 8. **Export.** Download the **CSV**, the annotated **Image** or the
    **Annotations** file, or all three as one ZIP with **Download all**; for a
    plate from the ELN, **Send to ELN** uploads all three in one step (if the
@@ -110,7 +111,10 @@ Spots outside that range are left out.
   and the time of calculation. Then one header row
   and one row per spot (spot, lane, compound, Rf,
   source, x and y in working-image pixels), and last a `# Rf summary:` line,
-  with the mobile phase in place of "solvents" when given. Programs that skip
+  with the mobile phase in place of "solvents" when given. The file contains no
+  semicolons: Excel with German settings shows each line in column A, ready for
+  "Text to Columns" (separator comma; under "Advanced", set the decimal
+  separator to a point). Programs that skip
   `#` lines (for example pandas with `comment="#"`) read it as a table.
 - **Labels on the image.** By default each spot carries its number. Tick
   **full labels** to add its Rf, compound and lane. Labels on the plate are

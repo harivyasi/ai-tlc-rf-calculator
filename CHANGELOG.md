@@ -68,13 +68,18 @@ positions and the same spot candidates before duplicates are merged.
   for V-lines, height for H-lines; 4 % of the image's width or height without
   boxes) and closer than half the gap to the nearest other line of the same
   kind. Otherwise the lane is blank and the compound "Unknown".
+- The CSV separates values with commas and contains no semicolons (one in an
+  entry is written as a comma), so that spreadsheets with German settings keep
+  every line in the first column.
 - The CSV states for Min and Max whether each is `as set` or `estimated` (a
   Suggest Lines guess that has not been moved):
   `# reference lines: Min (baseline) as set, Max (solvent front) estimated`.
 - Results are numbered: the number is drawn next to each spot on the
-  annotated image and is the row in the table and the CSV; rows are grouped
-  by lane label (natural order, no lane last) and sorted by Rf, highest
-  first, within a lane.
+  annotated image and is the row in the table and the CSV; spots are
+  numbered by lane from left to right, highest Rf first within a lane. The
+  spots next to a V-line are one lane; without one, spots above one another
+  are (neighbours at most 0.6 spot widths apart sideways, or 3 % of the image
+  width when no spot has a detected box).
 
 ### Added
 - "From ELN" without an ELN link now explains how to open the tool from the ELN (third-party app) instead of doing nothing.
@@ -97,8 +102,8 @@ positions and the same spot candidates before duplicates are merged.
   kept in the CSV, drafts and annotation files.
 - **Contrast** slider (viewing only; not saved or exported).
 - **Send to ELN**: one button uploads the CSV, the annotated image and the
-  annotation file, with one result message and a reminder if the plate
-  description is empty.
+  annotation file, with one result message and a reminder below the
+  button if the plate description is incomplete.
 - `POST /calculate_rf/` accepts `"render": false` (rows only; nothing is
   drawn or written), `optimisation`, `plate` and `markers`; spots may carry
   their detected box (`w`, `h`).
@@ -180,8 +185,8 @@ positions and the same spot candidates before duplicates are merged.
   image). An image that fails to load leaves the current work
   untouched, and loading the ELN image starts a clean session.
 - Suggest Lines runs the line model twice, on the image as it is and with red
-  and blue exchanged, and proposes the lines both runs support (mean
-  confidence at least 0.02; version 1: one run, 0.05). The proposals depend
+  and blue exchanged, and proposes for each line the position with the highest
+  mean confidence over both runs (at least 0.02; version 1: one run, 0.05). The proposals depend
   less on how the plate is cropped.
 - The detection buttons are **Suggest Lines** and **Suggest Spots**
   (version 1: *Auto Detect Lines*, *Auto Detect Spots*): they propose
