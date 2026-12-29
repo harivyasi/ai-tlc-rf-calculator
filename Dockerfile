@@ -23,6 +23,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Copy the app and collect static files (production settings, DEBUG off).
 COPY . .
+
+# Record the commit and build time that the page and /healthz show. The commit
+# comes from the build argument or from the git files in the build context.
+ARG BUILD_COMMIT=""
+RUN BUILD_COMMIT="$BUILD_COMMIT" /opt/venv/bin/python -m config.build_info && rm -rf .git
+
 RUN /opt/venv/bin/python manage.py collectstatic --noinput
 
 # ---------------------------------------------------------------------------

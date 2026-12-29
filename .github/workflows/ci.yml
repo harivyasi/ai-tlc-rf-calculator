@@ -95,5 +95,7 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            BUILD_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

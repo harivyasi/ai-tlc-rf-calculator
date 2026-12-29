@@ -531,9 +531,41 @@ export function postToEln(blob, name) {
     const formData = new FormData();
     formData.append("file", blob, name);
     formData.append("attachmentName", name);
-    return fetch(elnUrl, { method: "POST", body: formData }).then((response) => {
-        if (!response.ok) throw new Error("HTTP " + response.status);
-    });
+    return fetch(elnUrl, { method: "POST", body: formData }).then(
+        async (response) => {
+            if (response.ok) return;
+            const answer = await response.json().catch(() => null);
+            throw elnError(elnRefusal(response.status, String((answer && answer.error) || "")));
+        },
+        () => {
+            throw elnError("The ELN could not be reached. Check your connection and try again.");
+        },
+    );
+}
+
+function elnError(reason) {
+    const error = new Error(reason);
+    error.reason = reason;
+    return error;
+}
+
+// Why the ELN refused a file and what to do about it. Chemotion's links work
+// for 48 hours and a limited number of files, and opening the image again from
+// the ELN ends the link of the tab opened before.
+export function elnRefusal(status, answer) {
+    const reopen = " Save your work with Annotations, open the image again from the ELN, load the file with Open annotations and send from there.";
+    if (/invalid token/i.test(answer)) {
+        return "This page's link to the ELN is no longer valid, probably because the image was opened again from the ELN." + reopen;
+    }
+    if (/permission expired/i.test(answer)) {
+        return "This page's link to the ELN has reached its limit of files." + reopen;
+    }
+    if (/no (read|write) access/i.test(answer)) {
+        return "Your ELN account is not allowed to change this entry.";
+    }
+    if (status === 404) return "The image or its entry was not found in the ELN.";
+    if (status === 413) return "The file is too large for the ELN.";
+    return "The ELN answered with an error (HTTP " + status + "). The link may be older than 48 hours." + reopen;
 }
 
 function hideElnReminder() {
@@ -597,8 +629,10 @@ async function uploadToEln() {
             hideOverlay();
             console.error("Error saving to ELN:", error);
             notify(
-                "Sending to the ELN failed at the " + label + (sent.length ? " (sent: " + sent.join(", ") + ")" : "") + ".",
+                "Sending to the ELN failed at the " + label + (sent.length ? " (sent: " + sent.join(", ") + ")" : "") + "." +
+                    (error.reason ? " " + error.reason : ""),
                 "error",
+                20000,
             );
             return;
         }

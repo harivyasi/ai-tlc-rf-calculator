@@ -14,6 +14,11 @@
 !tlc/
 !LICENSE
 
+# The checked-out commit (config/build_info.py); no history, no git config.
+!.git/HEAD
+!.git/refs/heads/
+!.git/packed-refs
+
 # MEDIA_ROOT exists and is owned by the app user (COPY --chown).
 !media/.gitkeep
 
@@ -31,6 +36,7 @@ tlc/tests.py
 **/*.7z
 **/*.rar
 **/.DS_Store
+config/build.json
 
 # Photos: the app ships none (its static assets are CSS, JS and SVG).
 **/*.jpg

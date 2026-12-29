@@ -46,7 +46,7 @@
         <h1>TLC RF Calculator</h1>
         <p>Thin Layer Chromatography — retention factor analysis</p>
         <div class="header-actions">
-            {% if version %}<span class="version-badge">v{{ version }}</span>{% endif %}
+            {% if version %}<span class="version-badge" title="Version {{ version }}{% if build.commit %}, build {{ build.commit }}{% endif %}{% if build.built %}, built {{ build.built }}{% endif %}">v{{ version }}</span>{% endif %}
             <button type="button" id="theme-toggle" class="theme-toggle"
                     data-action="toggleTheme" title="Toggle light/dark theme"
                     aria-label="Toggle light/dark theme">

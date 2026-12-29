@@ -192,6 +192,8 @@ text joined with "; ". They are sent as `plate`, recorded in the CSV and kept in
 drafts and annotation files. **Send to ELN** uploads the CSV, the annotated
 image and the annotation file in sequence with one result message; if the plate
 description is empty it first shows an in-page reminder (Send anyway / Fill in).
+If the ELN refuses a file, the message gives the reason and what to do
+(`elnRefusal`).
 
 ### Detection (`tlc/detection.py`, `tlc/inference/`): version 1's logic
 
@@ -201,7 +203,11 @@ description is empty it first shows an in-page reminder (Send anyway / Fill in).
   found, the other is estimated at 10%/90% of the height and flagged
   (`estimated`); the browser draws that line dashed, captioned "Min
   (estimate)" or "Max (estimate)", until the user moves it (the flag is kept
-  in undo, drafts and the annotation file). Confidence 0.05. `calculate_rf` accepts `estimated`
+  in undo, drafts and the annotation file). Confidence threshold 0.02: the
+  model scores real lines low, and since only the best box of each class counts,
+  the threshold matters only where a line would be missing (version 1: 0.05; on
+  223 whole photos, 0.05 gives both lines on 191 and 0.02 on 215, the 191
+  unchanged). `calculate_rf` accepts `estimated`
   (boolean, else 400) on the Min and Max lines, and the CSV records it as
   `# reference lines: Min (baseline) as set, Max (solvent front) estimated`
   (`as set` or `estimated` for each).
@@ -461,7 +467,7 @@ Lint and types: `uv run ruff check .`, `uv run ruff format --check .`,
 in a temporary worktree, runs the line and spot detection endpoints of both apps on
 every photo through Django's test client, and requires identical line
 positions and spot candidates (x, y, confidence; the box size that this release
-adds is not compared). Photos with an EXIF orientation are written upright
+adds is not compared). Both sides use version 1's line threshold of 0.05. Photos with an EXIF orientation are written upright
 first, since version 1 ignored EXIF for local uploads. It is not part of CI because the plate photos are private and never
 committed. Last run 2026-11-16: **223 plates, 4,941 spot candidates, all
 identical.**
@@ -484,6 +490,10 @@ identical.**
 - **Static caveat:** `main.js` is hashed by `ManifestStaticFilesStorage`, but
   its relative `import "./x.js"` statements are not rewritten, so sibling
   modules are served unhashed. Clear caches after a breaking change to them.
+
+- **Build number:** the Docker build records the commit and time
+  (`config/build_info.py`); the tooltip of the version on the page and
+  `/healthz` report both.
 
 Verify a deployment with `uv run python manage.py check --deploy`.
 

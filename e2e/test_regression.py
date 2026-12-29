@@ -11,6 +11,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from playwright.sync_api import Page
 
 # Readiness: the page sets body.dataset.imageReady once the analysis shows an
@@ -2323,10 +2324,10 @@ _ELN_ROWS = {
 }
 
 
-def _eln_page(page, servers, image_path, status=lambda n: 200):
+def _eln_page(page, servers, image_path, status=lambda n: 200, answer="{}"):
     """An ELN-opened page with everything the server and the ELN do stubbed;
     returns (uploads, calculation bodies). ``status(n)`` is the ELN's answer to
-    its n-th upload."""
+    its n-th upload, ``answer`` the body."""
     png = Path(image_path).read_bytes()
     _stub_eln_image(page, image_path)
     page.route(
@@ -2351,7 +2352,7 @@ def _eln_page(page, servers, image_path, status=lambda n: 200):
             status=status(len(uploads)),
             content_type="application/json",
             headers={"Access-Control-Allow-Origin": "*"},
-            body="{}",
+            body=answer,
         )
 
     page.route("http://eln.example/**", eln)
@@ -2432,6 +2433,35 @@ def test_send_to_eln_failure_says_where_it_stopped(page, servers, test_image_pat
     page.click("[data-action='sendToElnAnyway']")
     page.wait_for_selector("text=Sending to the ELN failed at the annotated image (sent: CSV)")
     assert len(uploads) == 2  # the third was not tried
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "reason"),
+    [
+        (403, '{"error": "Invalid token"}', "probably because the image was opened again"),
+        (403, '{"error": "Token upload permission expired"}', "reached its limit of files"),
+        (403, '{"error": "No write access to attachment"}', "not allowed to change this entry"),
+        (500, "<html>error</html>", "HTTP 500"),
+    ],
+)
+def test_send_to_eln_failure_gives_the_reason(
+    page, servers, test_image_path, status, answer, reason
+):
+    _eln_page(page, servers, test_image_path, status=lambda n: status, answer=answer)
+    page.click("[data-action='sendToEln']")
+    page.click("[data-action='sendToElnAnyway']")
+    toast = page.wait_for_selector(".toast-error").inner_text()
+    assert toast.startswith("Sending to the ELN failed at the CSV. ")
+    assert reason in toast
+
+
+def test_send_to_eln_says_when_the_eln_is_unreachable(page, servers, test_image_path):
+    _eln_page(page, servers, test_image_path)
+    page.route("http://eln.example/**", lambda route: route.abort())
+    page.click("[data-action='sendToEln']")
+    page.click("[data-action='sendToElnAnyway']")
+    toast = page.wait_for_selector(".toast-error").inner_text()
+    assert "The ELN could not be reached." in toast
 
 
 # --- Numbering follows the server (item 9) -------------------------------------------

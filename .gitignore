@@ -11,6 +11,9 @@ db.sqlite3
 db.sqlite3-journal
 /staticfiles/
 
+# Written by the Docker build (config/build_info.py)
+/config/build.json
+
 # User-generated / regenerable media (keep the directory, ignore contents)
 /media/*
 !/media/.gitkeep

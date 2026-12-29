@@ -10,8 +10,8 @@ The application is rebuilt on a new stack and interface. The analysis
 workflow of version 1 -- the two ONNX models, spot search between the
 baseline and the solvent front, line assignment by position and the Rf rule
 -- is kept. On whole photos (image optimisation skipped), a plate-by-plate
-check on 223 photos gives the same line positions and the same spot
-candidates before duplicates are merged.
+check on 223 photos, at version 1's line threshold, gives the same line
+positions and the same spot candidates before duplicates are merged.
 
 ### Changed (breaking)
 
@@ -141,6 +141,10 @@ candidates before duplicates are merged.
   annotations (undo, drafts, annotation files) and recorded with the result.
 - **Download all**: the CSV, the annotated image and the annotation file of
   a result as one ZIP (`POST /download-results/`).
+- Hovering over the version shows the build (short commit) and the build
+  time; `/healthz` reports both.
+- **Send to ELN** gives the reason when the ELN refuses a file (for example a
+  link that ended because the image was opened again) and what to do.
 - **Copy Rf summary**: copies the CSV's `Details:` sentence (Rf values in
   the style of Chemotion's TLC description) to paste into the ELN.
 - Clicking a results row rings its spot on the annotated image as well as on
@@ -175,6 +179,10 @@ candidates before duplicates are merged.
   `..._annotated.png` and `..._annotations.json` (`tlc_plate_...` for an ELN
   image). An image that fails to load leaves the current work
   untouched, and loading the ELN image starts a clean session.
+- Suggest Lines accepts line candidates from a confidence of 0.02 (version 1:
+  0.05). Where version 1 finds both lines the result is the same; where it
+  finds one and estimates the other, the second line is often found too (24 of
+  32 such photos).
 - The detection buttons are **Suggest Lines** and **Suggest Spots**
   (version 1: *Auto Detect Lines*, *Auto Detect Spots*): they propose
   candidates to check. When only one line is found, the estimated other one

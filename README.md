@@ -158,6 +158,12 @@ docker run --rm -p 8050:8050 \
   tlc-rf-calculator
 ```
 
+The version is at the top right of the page; hovering over it shows the build,
+e.g. `Version 2.0.0, build 50eada0, built 2026-12-23 18:21 UTC`. Please give
+this when reporting a problem. The build is read
+from the git checkout; for a build without one, pass
+`--build-arg BUILD_COMMIT=$(git rev-parse HEAD)`.
+
 ## Authors
 
 Shilpa Bai Thotli, Nicole Jung, and contributors

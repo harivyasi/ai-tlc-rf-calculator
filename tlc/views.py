@@ -48,12 +48,14 @@ from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import HTTPError as Urllib3Error
 
-from config import __version__
+from config import __version__, build_info
 
 from . import admission, detection, imagecache, media, optimise, results
 from .inference import model_identities, models_loaded
 
 logger = logging.getLogger(__name__)
+
+BUILD = build_info.read()  # fixed for the life of the process
 
 # Limits applied when fetching a remote (ELN) image.
 FETCH_TIMEOUT_SECONDS = 10  # per connect / read
@@ -74,9 +76,10 @@ def healthz(request: HttpRequest) -> JsonResponse:
         request: The incoming HTTP request.
 
     Returns:
-        A small JSON body indicating the service is up, with the app version.
+        A small JSON body indicating the service is up, with the app version
+        and the build (commit and build time, empty outside an image).
     """
-    return JsonResponse({"status": "ok", "version": __version__})
+    return JsonResponse({"status": "ok", "version": __version__, "build": BUILD})
 
 
 @ensure_csrf_cookie
@@ -95,7 +98,7 @@ def upload_image(request: HttpRequest) -> HttpResponse:
     return render(
         request,
         "tlc/annotate.html",
-        {"version": __version__, "max_image_mb": settings.MAX_IMAGE_MB},
+        {"version": __version__, "build": BUILD, "max_image_mb": settings.MAX_IMAGE_MB},
     )
 
 

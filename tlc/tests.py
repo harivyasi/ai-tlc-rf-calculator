@@ -29,6 +29,7 @@ from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
 from PIL import ExifTags, Image
 
+from config import __version__, build_info
 from config.env import csrf_origins_from_hosts, env_bool, env_int, env_list, host_of
 from tlc import admission, imagecache, media, results
 from tlc.detection import assign_lines
@@ -342,6 +343,51 @@ class HealthzTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
         self.assertEqual(response.json()["version"], __version__)
+        self.assertEqual(set(response.json()["build"]), {"commit", "built"})
+
+
+class BuildInfoTests(SimpleTestCase):
+    COMMIT = "50eada0c8c58288a4e4b6be08d3ae6f985ea4a9a"
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.git = Path(folder.name) / "git"
+        (self.git / "refs/heads").mkdir(parents=True)
+        self.target = Path(folder.name) / "build.json"
+
+    def test_commit_of_a_branch_a_packed_branch_and_a_detached_head(self) -> None:
+        (self.git / "HEAD").write_text("ref: refs/heads/main\n")
+        self.assertEqual(build_info.commit_from_git(self.git), "")
+        (self.git / "packed-refs").write_text(
+            f"# pack-refs with: peeled\n{'b' * 40} refs/heads/other\n{'a' * 40} refs/heads/main\n"
+        )
+        self.assertEqual(build_info.commit_from_git(self.git), "a" * 40)
+        (self.git / "refs/heads/main").write_text(self.COMMIT + "\n")
+        self.assertEqual(build_info.commit_from_git(self.git), self.COMMIT)
+        (self.git / "HEAD").write_text("c" * 40 + "\n")
+        self.assertEqual(build_info.commit_from_git(self.git), "c" * 40)
+
+    def test_the_build_argument_wins_and_the_short_commit_is_read_back(self) -> None:
+        (self.git / "HEAD").write_text("c" * 40)
+        with mock.patch.dict(os.environ, {"BUILD_COMMIT": self.COMMIT}):
+            build_info.write(self.git, self.target)
+        info = build_info.read(self.target)
+        self.assertEqual(info["commit"], "50eada0")
+        self.assertRegex(info["built"], r"^\d{4}-\d\d-\d\d \d\d:\d\d UTC$")
+
+    def test_a_missing_or_broken_file_is_an_unknown_build(self) -> None:
+        self.assertEqual(build_info.read(self.target), {"commit": "", "built": ""})
+        for text in ("not json", "[]", "{}"):
+            self.target.write_text(text)
+            self.assertEqual(build_info.read(self.target), {"commit": "", "built": ""})
+
+    def test_the_build_is_in_the_tooltip_of_the_version(self) -> None:
+        build = {"commit": "50eada0", "built": "2026-12-23 18:21 UTC"}
+        with mock.patch("tlc.views.BUILD", build):
+            page = Client().get(reverse("upload_image")).content.decode()
+        tooltip = f"Version {__version__}, build 50eada0, built 2026-12-23 18:21 UTC"
+        self.assertIn(f'title="{tooltip}">v{__version__}</span>', page)
 
 
 class VersionTests(SimpleTestCase):
@@ -552,6 +598,15 @@ class DetectLinesTests(SimpleTestCase):
             body = _post_json(self.client, "detect_lines", payload).json()
         self.assertEqual((body["minY"], body["maxY"], body["estimated"]), (430, 60, None))
         self.assertEqual(body["model"]["name"], "TLC-LineDet")
+
+    def test_the_confidence_threshold_is_two_percent(self) -> None:
+        from tlc.inference import line_model
+
+        model, _ = line_model()
+        with mock.patch.object(model, "predict", return_value=[_det(1, 430, 0.03)]) as predict:
+            payload = {"isLocalImage": True, "imageData": _blobs_data_url([])}
+            _post_json(self.client, "detect_lines", payload)
+        self.assertEqual(predict.call_args.kwargs["conf"], 0.02)
 
     def test_plate_area_crops_the_input_and_offsets_the_result(self) -> None:
         from tlc.inference import line_model
