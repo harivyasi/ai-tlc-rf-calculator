@@ -32,7 +32,7 @@ from PIL import ExifTags, Image
 from config import __version__, build_info
 from config.env import csrf_origins_from_hosts, env_bool, env_int, env_list, host_of
 from tlc import admission, imagecache, media, results
-from tlc.detection import assign_lines
+from tlc.detection import agreed_lines, assign_lines
 from tlc.views import (
     _decode_data_url,
     _fetch_following_safe_redirects,
@@ -565,6 +565,36 @@ class LineAssignmentTests(SimpleTestCase):
         self.assertIsNone(self._assign([_det(7, 500, 0.9)]))
 
 
+class AgreedLinesTests(SimpleTestCase):
+    """One line per class from several passes (tlc.detection.agreed_lines)."""
+
+    def _ys(self, passes: list[list[dict[str, Any]]], conf: float = 0.02) -> dict[int, float]:
+        lines = agreed_lines(passes, 1000, conf)
+        return {d["cls"]: round((d["y1"] + d["y2"]) / 2) for d in lines}
+
+    def test_a_line_seen_in_both_passes_beats_a_stronger_box_seen_in_one(self) -> None:
+        passes = [[_det(1, 555, 0.05), _det(1, 838, 0.03)], [_det(1, 842, 0.04)]]
+        self.assertEqual(self._ys(passes), {1: 842})  # the more confident of the two boxes
+
+    def test_a_box_seen_in_one_pass_needs_twice_the_threshold(self) -> None:
+        self.assertEqual(self._ys([[_det(1, 555, 0.03)], []]), {})
+        self.assertEqual(self._ys([[_det(1, 555, 0.05)], []]), {1: 555})
+
+    def test_two_boxes_of_one_pass_count_once(self) -> None:
+        self.assertEqual(self._ys([[_det(1, 555, 0.03), _det(1, 557, 0.03)], []]), {})
+
+    def test_classes_are_kept_apart(self) -> None:
+        passes = [[_det(0, 500, 0.03)], [_det(1, 500, 0.03)]]
+        self.assertEqual(self._ys(passes), {})
+
+    def test_a_single_pass_gives_the_best_box_of_each_class(self) -> None:
+        dets = [_det(1, 700, 0.06), _det(1, 850, 0.2), _det(0, 100, 0.07), _det(0, 200, 0.01)]
+        self.assertEqual(self._ys([dets], conf=0.05), {0: 100, 1: 850})
+
+    def test_no_boxes_give_no_lines(self) -> None:
+        self.assertEqual(agreed_lines([[], []], 1000, 0.02), [])
+
+
 class DetectLinesTests(SimpleTestCase):
     """/detect-lines/ contract. The model needs a real plate to find lines, so
     the success path stubs inference; the class mapping is checked on the real
@@ -599,14 +629,25 @@ class DetectLinesTests(SimpleTestCase):
         self.assertEqual((body["minY"], body["maxY"], body["estimated"]), (430, 60, None))
         self.assertEqual(body["model"]["name"], "TLC-LineDet")
 
-    def test_the_confidence_threshold_is_two_percent(self) -> None:
+    def test_the_model_sees_the_image_in_both_colourings(self) -> None:
         from tlc.inference import line_model
 
         model, _ = line_model()
-        with mock.patch.object(model, "predict", return_value=[_det(1, 430, 0.03)]) as predict:
+        passes = [[_det(1, 280, 0.04), _det(0, 40, 0.09)], [_det(1, 420, 0.05), _det(0, 41, 0.08)]]
+        with mock.patch.object(model, "predict", side_effect=passes) as predict:
             payload = {"isLocalImage": True, "imageData": _blobs_data_url([])}
-            _post_json(self.client, "detect_lines", payload)
-        self.assertEqual(predict.call_args.kwargs["conf"], 0.02)
+            body = _post_json(self.client, "detect_lines", payload).json()
+        self.assertEqual([c.kwargs["swap_red_blue"] for c in predict.call_args_list], [False, True])
+        self.assertEqual([c.kwargs["conf"] for c in predict.call_args_list], [0.01, 0.01])
+        self.assertEqual((body["minY"], body["maxY"], body["estimated"]), (420, 40, None))
+
+    def test_swapping_red_and_blue_equals_a_swapped_image(self) -> None:
+        from tlc.inference import line_model
+
+        model, _ = line_model()
+        image = np.random.default_rng(1).integers(0, 255, (300, 200, 3), np.uint8)
+        swapped = model._preprocess(image, True)[0]
+        np.testing.assert_array_equal(swapped, model._preprocess(image[:, :, ::-1], False)[0])
 
     def test_plate_area_crops_the_input_and_offsets_the_result(self) -> None:
         from tlc.inference import line_model

@@ -10,7 +10,7 @@ The application is rebuilt on a new stack and interface. The analysis
 workflow of version 1 -- the two ONNX models, spot search between the
 baseline and the solvent front, line assignment by position and the Rf rule
 -- is kept. On whole photos (image optimisation skipped), a plate-by-plate
-check on 223 photos, at version 1's line threshold, gives the same line
+check on 223 photos, with version 1's line rule, gives the same line
 positions and the same spot candidates before duplicates are merged.
 
 ### Changed (breaking)
@@ -179,10 +179,10 @@ positions and the same spot candidates before duplicates are merged.
   `..._annotated.png` and `..._annotations.json` (`tlc_plate_...` for an ELN
   image). An image that fails to load leaves the current work
   untouched, and loading the ELN image starts a clean session.
-- Suggest Lines accepts line candidates from a confidence of 0.02 (version 1:
-  0.05). Where version 1 finds both lines the result is the same; where it
-  finds one and estimates the other, the second line is often found too (24 of
-  32 such photos).
+- Suggest Lines runs the line model twice, on the image as it is and with red
+  and blue exchanged, and proposes the lines both runs support (mean
+  confidence at least 0.02; version 1: one run, 0.05). The proposals depend
+  less on how the plate is cropped.
 - The detection buttons are **Suggest Lines** and **Suggest Spots**
   (version 1: *Auto Detect Lines*, *Auto Detect Spots*): they propose
   candidates to check. When only one line is found, the estimated other one

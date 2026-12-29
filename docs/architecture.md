@@ -197,17 +197,17 @@ If the ELN refuses a file, the message gives the reason and what to do
 
 ### Detection (`tlc/detection.py`, `tlc/inference/`): version 1's logic
 
-- **Lines (TLC-LineDet, 1024 px input):** the most confident box per class;
+- **Lines (TLC-LineDet, 1024 px input):** one line per class;
   the two are assigned **by position** (the lower is the baseline), because
   geometry, not the class label, defines the TLC meaning. With only one line
   found, the other is estimated at 10%/90% of the height and flagged
   (`estimated`); the browser draws that line dashed, captioned "Min
   (estimate)" or "Max (estimate)", until the user moves it (the flag is kept
-  in undo, drafts and the annotation file). Confidence threshold 0.02: the
-  model scores real lines low, and since only the best box of each class counts,
-  the threshold matters only where a line would be missing (version 1: 0.05; on
-  223 whole photos, 0.05 gives both lines on 191 and 0.02 on 215, the 191
-  unchanged). `calculate_rf` accepts `estimated`
+  in undo, drafts and the annotation file). The
+  model scores real lines low (often 0.03 to 0.3), so it sees the image twice,
+  as it is and with red and blue exchanged; the line of each class is the one
+  with the highest mean confidence over both passes, at least 0.02
+  (`agreed_lines`; version 1: the best box of one pass, at least 0.05). `calculate_rf` accepts `estimated`
   (boolean, else 400) on the Min and Max lines, and the CSV records it as
   `# reference lines: Min (baseline) as set, Max (solvent front) estimated`
   (`as set` or `estimated` for each).
@@ -467,7 +467,7 @@ Lint and types: `uv run ruff check .`, `uv run ruff format --check .`,
 in a temporary worktree, runs the line and spot detection endpoints of both apps on
 every photo through Django's test client, and requires identical line
 positions and spot candidates (x, y, confidence; the box size that this release
-adds is not compared). Both sides use version 1's line threshold of 0.05. Photos with an EXIF orientation are written upright
+adds is not compared). Both sides use version 1's line rule (one pass, threshold 0.05). Photos with an EXIF orientation are written upright
 first, since version 1 ignored EXIF for local uploads. It is not part of CI because the plate photos are private and never
 committed. Last run 2026-11-16: **223 plates, 4,941 spot candidates, all
 identical.**

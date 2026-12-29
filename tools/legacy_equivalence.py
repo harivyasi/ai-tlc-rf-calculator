@@ -61,7 +61,9 @@ from django.test.utils import setup_test_environment; setup_test_environment()
 if mode == "current":
     import tlc.views; tlc.views.MAX_IMAGE_PIXELS = 10**9  # compare, don't refuse
     from django.conf import settings
-    settings.LINE_CONF_DEFAULT = 0.05  # version 1's threshold: compare the logic
+    from tlc import detection
+    # Version 1's threshold and single pass: compare the rest of the logic.
+    settings.LINE_CONF_DEFAULT, detection.LINE_PASSES = 0.05, (False,)
 from django.test import Client
 client = Client()
 

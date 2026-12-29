@@ -70,9 +70,11 @@ class LineONNX:
         canvas[top : top + nh, left : left + nw] = resized
         return canvas, scale, left, top
 
-    def _preprocess(self, bgr: np.ndarray) -> tuple[np.ndarray, float, int, int]:
+    def _preprocess(
+        self, bgr: np.ndarray, swap_red_blue: bool
+    ) -> tuple[np.ndarray, float, int, int]:
         img, scale, pad_x, pad_y = self._letterbox(bgr, self.imgsz)
-        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        rgb = img if swap_red_blue else cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         x = rgb.astype(np.float32) / 255.0
         x = np.transpose(x, (2, 0, 1))[None, ...]  # (1,3,H,W)
         return x, scale, pad_x, pad_y
@@ -99,13 +101,20 @@ class LineONNX:
         return keep
 
     def predict(
-        self, bgr: np.ndarray, conf: float = 0.25, iou: float = 0.45
+        self,
+        bgr: np.ndarray,
+        conf: float = 0.25,
+        iou: float = 0.45,
+        swap_red_blue: bool = False,
     ) -> list[dict[str, Any]]:
         """Return line-region boxes in ``bgr`` pixel coordinates.
 
+        With ``swap_red_blue`` the model sees the image with its red and blue
+        channels exchanged.
+
         Each detection is ``{"x1", "y1", "x2", "y2", "conf", "cls"}``.
         """
-        x, scale, pad_x, pad_y = self._preprocess(bgr)
+        x, scale, pad_x, pad_y = self._preprocess(bgr, swap_red_blue)
         out = self.sess.run([self.output_name], {self.input_name: x})[0]
 
         # YOLOv8 raw output: (1, 4+C, N) or (1, N, 4+C).

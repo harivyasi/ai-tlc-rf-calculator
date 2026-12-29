@@ -9,14 +9,18 @@ final result. The logic is version 1's, from its ``auto_detect_spots`` and
   ``TLC_BAND_MARGIN`` px; candidates whose centre falls outside the band
   itself are dropped. The spot centre is the centre of the predicted box. If a
   Plate Area is set, the strip is also limited to its x-range.
-* **Lines (TLC-LineDet).** The most confident box of each class is taken, and
-  the two are assigned **by position** -- the lower one is the baseline, the
-  upper one the solvent front -- because image geometry, not the class label,
-  defines the TLC semantics. With only one line found, it is assigned by which
-  half of the image it lies in and the other line is estimated at 10 % / 90 %
-  of the image height. If a Plate Area is set, the model sees only that box
-  (an addition to version 1: on uncropped photos with a busy background
-  the model otherwise tends to put a line on the background).
+* **Lines (TLC-LineDet).** The model scores real lines low, and a false box can
+  score higher in a single pass. It therefore sees the image twice, as it is
+  and with red and blue exchanged, and the line of each class is the one with
+  the highest mean confidence over both (:func:`agreed_lines`; version 1 took
+  the best box of one pass). The two are assigned **by position** -- the lower
+  one is the baseline, the upper one the solvent front -- because image
+  geometry, not the class label, defines the TLC semantics. With only one line
+  found, it is assigned by which half of the image it lies in and the other
+  line is estimated at 10 % / 90 % of the image height. If a Plate Area is set,
+  the model sees only that box (an addition to version 1: on uncropped photos
+  with a busy background the model otherwise tends to put a line on the
+  background).
 
 All coordinates in and out are pixels of the given (working) image.
 """
@@ -29,6 +33,11 @@ import numpy as np
 from django.conf import settings
 
 from .inference import line_model, spot_model
+
+# Whether red and blue are exchanged, for each pass of TLC-LineDet.
+LINE_PASSES = (False, True)
+# Boxes this close (fraction of the image height) mark the same line.
+LINE_MATCH = 0.02
 
 
 class DetectionError(ValueError):
@@ -97,6 +106,35 @@ def _center_y(det: dict[str, Any]) -> float:
     return (float(det["y1"]) + float(det["y2"])) / 2.0
 
 
+def agreed_lines(
+    passes: list[list[dict[str, Any]]], height: int, conf: float
+) -> list[dict[str, Any]]:
+    """Reduce the boxes of several passes over one image to one per class.
+
+    Boxes of a class whose centres lie within ``LINE_MATCH`` of the image height
+    of each other mark the same line. A line scores the mean, over all passes,
+    of its best confidence in each (0 where a pass misses it). The best line of
+    each class is kept if it reaches ``conf``, as its most confident box. With a
+    single pass this is the most confident box of each class.
+    """
+    lines = []
+    for cls in sorted({det["cls"] for dets in passes for det in dets}):
+        boxes = [[det for det in dets if det["cls"] == cls] for dets in passes]
+        best, best_score = None, 0.0
+        for anchor in (det for dets in boxes for det in dets):
+            near = [
+                [d for d in dets if abs(_center_y(d) - _center_y(anchor)) <= LINE_MATCH * height]
+                for dets in boxes
+            ]
+            score = sum(max((d["conf"] for d in dets), default=0.0) for dets in near) / len(passes)
+            top = max((d for dets in near for d in dets), key=lambda d: d["conf"])
+            if best is None or (score, top["conf"]) > (best_score, best["conf"]):
+                best, best_score = top, score
+        if best is not None and best_score >= conf:
+            lines.append({**best, "conf": best_score})
+    return lines
+
+
 def assign_lines(
     detections: list[dict[str, Any]], height: int, min_cls: int | None, max_cls: int | None
 ) -> dict[str, Any] | None:
@@ -163,9 +201,14 @@ def detect_lines(
     """
     view, _, y0 = _crop(image, region)
     model, info = line_model()
-    detections = model.predict(view, conf=float(settings.LINE_CONF_DEFAULT))
+    conf = float(settings.LINE_CONF_DEFAULT)
+    # Each pass keeps boxes down to half the threshold: two weak ones can agree.
+    passes = [
+        model.predict(view, conf=conf / len(LINE_PASSES), swap_red_blue=swap)
+        for swap in LINE_PASSES
+    ]
     lines = assign_lines(
-        detections,
+        agreed_lines(passes, view.shape[0], conf),
         view.shape[0],
         min_cls=model.class_id("min_line"),
         max_cls=model.class_id("max_line"),

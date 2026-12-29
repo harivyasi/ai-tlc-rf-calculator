@@ -235,9 +235,9 @@ LINE_MODEL_PATH = BASE_DIR / "tlc" / "ml_models" / "line_best.onnx"
 # that actually applies. Going lower would need a re-export from the .pt
 # weights.
 SPOT_CONF_DEFAULT = 0.25
-# TLC-LineDet scores real lines low (often 0.06 to 0.3). Only the best box of
-# each class is used, so a low threshold adds a line where one would be missing
-# and leaves plates with two lines above it unchanged. Version 1 used 0.05.
+# TLC-LineDet scores real lines low (often 0.03 to 0.3), so the image is shown
+# to it in two colourings and a line needs this mean confidence over both
+# (tlc/detection.py). Version 1 used one colouring and 0.05.
 LINE_CONF_DEFAULT = 0.02
 # Spot inference runs only on the strip between baseline and solvent front,
 # widened by this many pixels on each side (SI section 4).
